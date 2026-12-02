@@ -929,6 +929,11 @@ the Pop!_OS 24.04 worker, `run --once`) showed, and what is still to try:
     agent, which stores it in `~/.claude/.credentials.json` (mode 600), the file the probe's
     `login:` reports by presence. `claude auth status` says which method is in use
     (`"authMethod": "claude.ai"`) without printing the secret.
+    ⚠ **Not on macOS.** There Claude Code keeps the login in the login Keychain, not in that
+    file, and `agent` has none (it never logs in to the GUI; step 3 met the same wall with gh).
+    The sign-in completes, Claude Code complains that a keychain is missing, nothing is saved,
+    and the next run still says the OAuth session has expired. Measured on the first worker Mac,
+    2026-12-02. Use the token below.
   - *A long-lived token* (the documented route for unattended runs; it has run here, ledger
     item 1238 being that run): `claude setup-token` ("Set up a long-lived authentication
     token (requires Claude subscription)") prints a token with the line `export
@@ -942,6 +947,26 @@ the Pop!_OS 24.04 worker, `run --once`) showed, and what is still to try:
       variable and passed it to the agent.
     - *The systemd unit* (untested): a drop-in (`systemctl --user edit gonk-worker`) with
       `EnvironmentFile=%h/.config/gonk-worker/claude.env`.
+    - *The launchd job* (macOS; run on the first worker Mac, 2026-12-02): a plist has no
+      environment file, and its `EnvironmentVariables` would put the token in a file under
+      `/Library/LaunchDaemons` that every account can read. So a wrapper of agent's, at mode
+      700, loads the file and runs the job's own command:
+
+          printf '#!/bin/sh\nset -a\n. "$HOME/.config/gonk-worker/claude.env"\nset +a\nexec "$@"\n' \
+            > ~/.config/gonk-worker/with-claude-env.sh
+          chmod 700 ~/.config/gonk-worker/with-claude-env.sh
+
+      An administrator then puts it in front of the Claude loop's `ProgramArguments` (the plist named below is the one on the first worker Mac), leaving
+      the rest of the command as it was, and reloads the job (bootout, a pause, bootstrap, as
+      the plist header says):
+
+          sudo plutil -insert ProgramArguments.0 -string /Users/agent/.config/gonk-worker/with-claude-env.sh \
+            /Library/LaunchDaemons/dev.ikigai-rs.gonk-worker.claude.plist
+          sudo plutil -p /Library/LaunchDaemons/dev.ikigai-rs.gonk-worker.claude.plist
+
+      The plist relies on `HOME` being set, which it is (`EnvironmentVariables`). Check the
+      token first from a login shell of agent:
+      `sh -c 'set -a; . ~/.config/gonk-worker/claude.env; set +a; claude auth status'`.
 
     Such a token is limited to inference, which is all a worker needs. While the variable is
     set it wins over the stored login, so after the token works, `claude auth logout` removes
