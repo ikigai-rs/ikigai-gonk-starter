@@ -77,6 +77,8 @@ def main() -> int:
             code, err = 1, "No pull request found"
         else:
             out = json.dumps(pr)
+    elif argv[:2] == ["pr", "list"] and state.get("pr_list") == "refused":
+        code, err = 1, "HTTP 502: Bad Gateway"  # `"pr_list": "refused"`: listing fails
     elif argv[:2] == ["pr", "list"]:
         head = flag(argv, "--head")
         # `"merge": {"at": "now" | <ISO time>, "by": <login>}`: someone merges every pull

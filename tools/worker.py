@@ -1298,10 +1298,50 @@ class PullRequest:
 
 FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 GREEN = {"success", "skipped", "neutral"}
-DELIVERABLES_HEADING = re.compile(r"^\s{0,3}##\s+Deliverables\s*#*\s*$", re.IGNORECASE)
+# One heading rule for `gonk.py file`'s hint and the hand-back (ledger item 4760), so a
+# table under `## Deliverables (item 1)` or `## Deliverables: rework` is read.
+DELIVERABLES_HEADING = gonk.DELIVERABLES_HEADING
 NEXT_HEADING = re.compile(r"^\s{0,3}#{1,2}\s")
+FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
 TABLE_RULE = re.compile(r"^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?$")
 CELL_SPLIT = re.compile(r"(?<!\\)\|")
+
+
+def deliverables_rows(description: str) -> list[list[str]]:
+    """The cells of each row of the FIRST table under the `## Deliverables` heading, its header
+    and rule left out. Lines inside ``` or ~~~ fences are skipped, so a fenced example is
+    neither the heading nor the table, and the table ends at its first line that is not a
+    table line, so a second table in the section (an Accessibility table, say) is not read."""
+    rows: list[list[str]] = []
+    fence = ""
+    inside = in_table = False
+    for line in (description or "").splitlines():
+        opened = FENCE.match(line)
+        if fence:
+            if opened and opened.group(1)[0] == fence[0] and len(opened.group(1)) >= len(fence):
+                fence = ""
+            continue
+        if opened:
+            if in_table:
+                break
+            fence = opened.group(1)
+            continue
+        text = line.strip()
+        if not inside:
+            inside = bool(DELIVERABLES_HEADING.match(line))
+            continue
+        if in_table:
+            if not text.startswith("|"):
+                break
+        elif text.startswith("|"):
+            in_table = True
+        elif NEXT_HEADING.match(line):
+            break
+        else:
+            continue
+        if not TABLE_RULE.match(text):
+            rows.append([c.strip() for c in CELL_SPLIT.split(text.strip("|"))])
+    return rows[1:]  # the header row
 
 
 def deliverables_line(description: str) -> str:
@@ -1310,19 +1350,7 @@ def deliverables_line(description: str) -> str:
     and Partial rows counted when there are any, and the row count when every row is Done or
     Not applicable. A result the brief does not name is counted as unrecognized. It never
     refuses a hand-back: the dispatcher reads it before opening the pull request."""
-    rows: list[list[str]] = []
-    inside = False
-    for line in (description or "").splitlines():
-        if DELIVERABLES_HEADING.match(line):
-            inside = True
-            continue
-        if inside and NEXT_HEADING.match(line):
-            break
-        text = line.strip()
-        if inside and text.startswith("|") and not TABLE_RULE.match(text):
-            cells = [c.strip() for c in CELL_SPLIT.split(text.strip("|"))]
-            rows.append(cells)
-    rows = rows[1:]  # the header row
+    rows = deliverables_rows(description)
     if not rows:
         return "Deliverables: missing (no `## Deliverables` table in the pull request)"
     counts = {"skipped": 0, "partial": 0, "unrecognized": 0}
@@ -1337,7 +1365,9 @@ def deliverables_line(description: str) -> str:
     said = [f"{n} {what}" for what, n in counts.items() if n]
     if said:
         return f"Deliverables: {', '.join(said)} of {len(rows)}"
-    return f"Deliverables: {len(rows)} rows, each Done or Not applicable"
+    noun = "row" if len(rows) == 1 else "rows"
+    each = "Done or Not applicable" if len(rows) == 1 else "each Done or Not applicable"
+    return f"Deliverables: {len(rows)} {noun}, {each}"
 
 
 class GitHub:
@@ -2616,7 +2646,13 @@ class Worker:
         removed = not self.wc.keep
         body = [
             f"Evidence: {evidence}",
-            *([deliverables_line(prs[0].body)] if prs else []),
+            *(
+                [deliverables_line(prs[0].body)]
+                if prs
+                else ["Deliverables: not read (the pull requests could not be listed)"]
+                if pr_err
+                else []
+            ),
             "",
             f"gonk worker `{holder}` handed this back: {agent}. It never closes and never "
             "merges; the dispatcher does both, after checking this evidence.",

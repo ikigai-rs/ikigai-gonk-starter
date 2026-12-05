@@ -14,7 +14,10 @@ Additive: nothing that worked before changes.
   applicable, with Skipped and Partial rows saying why.
 - **The hand-back says what was skipped.** The worker reads the pull request's description
   and puts one line after `Evidence:`: `Deliverables: missing`, `Deliverables: 2 skipped,
-  1 partial of 6`, or `Deliverables: 6 rows, each Done or Not applicable`. It never refuses a
+  1 partial of 6`, or `Deliverables: 6 rows, each Done or Not applicable`, and `Deliverables:
+  not read` when the pull requests could not be listed. It reads the first table under a
+  heading starting `## Deliverables` (the same rule as `gonk.py file`'s hint, so `## Deliverables
+  (item 1)` counts), stops at that table's end, and skips fenced lines. It never refuses a
   hand-back.
 - **`gonk.py file` hints at a Deliverables list** when the body has no `## Deliverables`
   heading. It files as before.

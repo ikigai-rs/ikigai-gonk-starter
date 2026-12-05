@@ -477,8 +477,9 @@ pull request (`Deliverable | Result | Evidence`, one row per step the item asks 
 Partial, Skipped or Not applicable). The line after `Evidence:` on the hand-back reads that
 table from the pull request's description: `Deliverables: missing` without one,
 `Deliverables: 2 skipped, 1 partial of 6` when rows were not done (a result the brief does not
-name is counted as `unrecognized`), or `Deliverables: 6 rows, each Done or Not applicable`. It
-never refuses the hand-back: the dispatcher decides. Filing helps: `gonk.py file` prints a
+name is counted as `unrecognized`), or `Deliverables: 6 rows, each Done or Not applicable`. Only
+the first table under the heading is read, fenced examples are skipped, and `Deliverables: not
+read` says the pull requests could not be listed. It never refuses the hand-back: the dispatcher decides. Filing helps: `gonk.py file` prints a
 one-line hint when the body has no `## Deliverables` heading, since a numbered list under one is
 what the worker answers row by row.
 
