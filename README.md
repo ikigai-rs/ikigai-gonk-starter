@@ -472,6 +472,17 @@ and hands the item back: the pull request it opened and that pull request's CI, 
 `Evidence:` comment, then the claim released. **It never closes and never merges**: the
 dispatcher checks the evidence and does both.
 
+**The hand-back says what was skipped.** The brief asks for a `## Deliverables` table in every
+pull request (`Deliverable | Result | Evidence`, one row per step the item asks for, each Done,
+Partial, Skipped or Not applicable). The line after `Evidence:` on the hand-back reads that
+table from the pull request's description: `Deliverables: missing` without one,
+`Deliverables: 2 skipped, 1 partial of 6` when rows were not done (a result the brief does not
+name is counted as `unrecognized`), or `Deliverables: 6 rows, each Done or Not applicable`. Only
+the first table under the heading is read, fenced examples are skipped, and `Deliverables: not
+read` says the pull requests could not be listed. It never refuses the hand-back: the dispatcher decides. Filing helps: `gonk.py file` prints a
+one-line hint when the body has no `## Deliverables` heading, since a numbered list under one is
+what the worker answers row by row.
+
 **The claim's epoch fences the worker.** A ledger that numbers its claims (ledger #3205)
 answers a claim with `at epoch N` and serves `claim.epoch` on the item. The worker records the
 epoch its claim was granted at and presents it as `epoch=` on every write it makes about that

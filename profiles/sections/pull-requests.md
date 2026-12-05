@@ -15,3 +15,10 @@
   rest, the transport it is accepted on). One that adds a holder-bound credential says so in
   one line; one that adds neither needs no section. `tools/checks.py pr` prints, as advice,
   each added line shaped like a credential in a pull request with no such section.
+- **Say what was done, row by row.** Every pull request description has a `## Deliverables`
+  section: a table `Deliverable | Result | Evidence`, one row per numbered step, deliverable or
+  test the item (and, for a rework, the rework note) asks for, in the item's order. Result is
+  Done, Partial, Skipped or Not applicable; Evidence is a file and line, a test name, a command
+  and its output, or the reason. Skipped and Partial rows say why. Never drop a row because it
+  was not done. A worker's hand-back counts the Skipped and Partial rows, or says the table is
+  missing, so the dispatcher sees a skipped step before opening the pull request.

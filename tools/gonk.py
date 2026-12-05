@@ -1849,6 +1849,14 @@ def claim_gone(cfg: Config, number: int) -> None:
     )
 
 
+DELIVERABLES_HEADING = re.compile(r"^\s{0,3}##\s+Deliverables\b", re.IGNORECASE | re.MULTILINE)
+DELIVERABLES_HINT = (
+    "gonk.py: hint: the body has no `## Deliverables` heading. A numbered list under one "
+    "(each step, deliverable and test) is what a worker answers row by row in its pull "
+    "request's Deliverables table; filed as it is."
+)
+
+
 def cmd_file(args, cfg: Config, make_ikigai) -> int:
     need(cfg, "ledger", "target")
     words = []
@@ -1863,6 +1871,8 @@ def cmd_file(args, cfg: Config, make_ikigai) -> int:
             raise ConfigError("--key is one word, with no `#` (the grammar's comment)")
         words.append(f"key={args.key}")
     body = args.title.strip() + (f"\n\n{args.body.strip()}" if args.body else "")
+    if not DELIVERABLES_HEADING.search(args.body or ""):
+        print(DELIVERABLES_HINT, file=sys.stderr)
     command = " ".join(["sink", cfg.resource("append"), *words])
     return show(make_ikigai(cfg.target).run(command, stdin=body))
 

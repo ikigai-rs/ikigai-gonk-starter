@@ -769,6 +769,25 @@ class Claims(unittest.TestCase):
             [("sink urn:gk:iki:ledger:acme:append priority=1", "Lend a book\n\nDue in 14 days")],
         )
 
+    def test_file_hints_at_a_deliverables_list_and_files_anyway(self):
+        # Ledger item 4760: a body with no `## Deliverables` heading gets one line suggesting
+        # one; the item is filed as before, and a body with the heading gets no hint.
+        fake = FakeIkigai([(":append", ok("acme#1 urn:…\n"))])
+        code, out, err = run(self.repo, ["file", "Lend a book", "--body", "Due in 14 days"], fake)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(fake.calls), 1)
+        self.assertEqual(err.count("\n"), 1, err)
+        self.assertIn("## Deliverables", err)
+        self.assertIn("numbered list", err)
+        self.assertNotIn("Deliverables", out)
+
+        fake = FakeIkigai([(":append", ok("acme#2 urn:…\n"))])
+        body = "Due in 14 days.\n\n## Deliverables\n\n1. The due date.\n2. A test."
+        code, _, err = run(self.repo, ["file", "Lend a book", "--body", body], fake)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(fake.calls), 1)
+        self.assertNotIn("Deliverables", err)
+
 
 class CheckClaim(unittest.TestCase):
     NOW = datetime(2026, 10, 10, 21, 0, tzinfo=UTC)
