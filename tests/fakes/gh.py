@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """A stub `gh` for the worker's tests: just the calls the worker and the fake agent make.
 
-    gh.py --state <file.json> pr create --head <branch> --title <t> [--base b] [-R owner/name]
+    gh.py --state <file.json> pr create --head <branch> --title <t> [--body b] [--base b]
+                              [-R owner/name]
     gh.py --state <file.json> pr list -R <slug> --head <branch> --state all --json …
     gh.py --state <file.json> pr checks <n> -R <slug> --json …
     gh.py --state <file.json> run list -R <slug> --commit <sha> --json …
@@ -53,7 +54,14 @@ def main() -> int:
         number = len(state["prs"]) + 1
         url = f"https://github.com/{slug}/pull/{number}"
         state["prs"].append(
-            {"number": number, "url": url, "state": "OPEN", "headRefName": head, "headRefOid": sha}
+            {
+                "number": number,
+                "url": url,
+                "state": "OPEN",
+                "headRefName": head,
+                "headRefOid": sha,
+                "body": flag(argv, "--body", ""),
+            }
         )
         out = url + "\n"
     elif argv[:2] == ["pr", "update-head"]:

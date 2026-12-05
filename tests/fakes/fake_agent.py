@@ -4,7 +4,7 @@ would, and does what its flags say: record its brief, sleep, edit a file, commit
 branch and "open a pull request" through the stub gh, or report evidence without one.
 
     fake_agent.py --record <dir> --gh "<argv of the stub gh>" --branch B --item N
-                  [--sleep S] [--no-pr] [--evidence URL --report-file P] [--exit N]
+                  [--sleep S] [--no-pr] [--pr-body TEXT] [--evidence URL --report-file P] [--exit N]
                   [--report TEXT] [--dirty] [--ignored] [--commit-only]
                   [--emit FILE] [--model NAME] -- <prompt>
 
@@ -50,6 +50,7 @@ def main() -> int:
     p.add_argument("--commit-only", action="store_true")
     p.add_argument("--emit")
     p.add_argument("--model")
+    p.add_argument("--pr-body", help="the pull request's description, for `gh pr create --body`")
     p.add_argument("prompt")
     args = p.parse_args()
 
@@ -95,6 +96,7 @@ def main() -> int:
                 args.rework or args.branch,
                 "--title",
                 f"item {args.item}",
+                *(["--body", args.pr_body] if args.pr_body is not None else []),
             ],
             check=True,
             capture_output=True,

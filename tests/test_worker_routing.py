@@ -260,6 +260,23 @@ class TheBrief(unittest.TestCase):
         for text in ["bearer token", "## Tokens", "authorizes", "lifetime", "holder-bound"]:
             self.assertIn(text, evidence)
 
+    def test_the_brief_asks_for_a_deliverables_table_in_every_pull_request(self):
+        # Ledger item 4760: beside `## Accessibility`, in the same numbered rule.
+        n = self.ledger.file("Steps", ["worker:w1", "repo:lib"])
+        evidence = self.prompt_for(n).split("5. The pull request is your evidence.", 1)[1]
+        evidence = evidence.split("6. You have", 1)[0]
+        for text in [
+            "## Deliverables",
+            "Deliverable | Result | Evidence",
+            "one row per numbered step",
+            "rework note",
+            "in the item's order",
+            "Done,\n   Partial, Skipped or Not applicable",
+            "Skipped and Partial rows say why",
+            "Never drop a row",
+        ]:
+            self.assertIn(text, evidence)
+
     def test_with_no_comments_the_brief_ends_with_the_item(self):
         n = self.ledger.file("Plain", ["worker:w1", "repo:lib"], body="Just this.")
         self.assertTrue(self.prompt_for(n).rstrip().endswith("# Plain\n\nJust this."))

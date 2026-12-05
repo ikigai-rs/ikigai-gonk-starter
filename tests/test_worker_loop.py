@@ -150,6 +150,45 @@ class TheLoop(unittest.TestCase):
         self.rig.configure(**config)
         return self.rig.worker(self.ledger).run_once()
 
+    def deliverables_of(self, pr_body: str | None) -> str:
+        """The hand-back's second line, after an agent opened its PR with this description."""
+        if pr_body is not None:
+            self.rig.agent_flags = ["--pr-body", pr_body]
+        n = self.ledger.file("Steps", ["worker:w1", "repo:lib"], body="1. One.\n2. Two.")
+        outcome = self.run_once()
+        self.assertEqual(outcome.code, worker.HANDED_BACK, outcome.summary)
+        [comment] = evidence_comments(self.ledger.items[n])
+        first, second = comment.splitlines()[:2]
+        self.assertEqual(first, "Evidence: https://github.com/acme/lib/pull/1")
+        return second
+
+    def test_the_hand_back_says_when_the_deliverables_table_is_missing(self):
+        # Ledger item 4760: said, not refused; the dispatcher decides.
+        self.assertTrue(self.deliverables_of(None).startswith("Deliverables: missing"))
+
+    def test_a_description_with_no_deliverables_heading_is_missing_too(self):
+        body = "No table.\n\n| Check | Result | Evidence |\n|---|---|---|\n| a | Skipped | x |\n"
+        self.assertTrue(self.deliverables_of(body).startswith("Deliverables: missing"))
+
+    def test_the_hand_back_counts_a_complete_deliverables_table(self):
+        body = (
+            "## Deliverables\n\n| Deliverable | Result | Evidence |\n| --- | --- | --- |\n"
+            "| 1. One | Done | tests/test_x.py |\n| 2. Two | Not applicable | no CLI |\n"
+            "\n## Accessibility\n\n| Check | Result | Evidence |\n|---|---|---|\n"
+            "| Screen reader | Blocked | none ran |\n"
+        )
+        self.assertEqual(
+            self.deliverables_of(body), "Deliverables: 2 rows, each Done or Not applicable"
+        )
+
+    def test_the_hand_back_counts_skipped_and_partial_rows(self):
+        body = (
+            "## Deliverables\n| Deliverable | Result | Evidence |\n|:--|:--:|--|\n"
+            "| 1. One | **Skipped** | out of time |\n| 2. Two | Partial | a \\| b |\n"
+            "| 3. Three | Skipped | not reproduced |\n| 4. Four | Done | ok |\n"
+        )
+        self.assertEqual(self.deliverables_of(body), "Deliverables: 2 skipped, 1 partial of 4")
+
     def test_an_item_is_claimed_worked_and_handed_back_with_its_pull_request(self):
         n = self.ledger.file("Fix the due dates", ["worker:w1", "repo:lib"], body="They are off.")
         outcome = self.run_once()

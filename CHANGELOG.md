@@ -1,0 +1,23 @@
+# Changelog
+
+What changed for those who run this starter: its tools, its worker and its rules. Newest first.
+A worker runs the `tools/worker.py` of its own checkout, so an entry says which commit a worker
+needs to run to get it.
+
+## Unreleased (patch)
+
+Additive: nothing that worked before changes.
+
+- **A `## Deliverables` table in every pull request** (ledger item 4760). The worker brief
+  (rule 5) and `AGENTS.md` (section 4) ask for a `Deliverable | Result | Evidence` table, one
+  row per step, deliverable or test the item asks for, each Done, Partial, Skipped or Not
+  applicable, with Skipped and Partial rows saying why.
+- **The hand-back says what was skipped.** The worker reads the pull request's description
+  and puts one line after `Evidence:`: `Deliverables: missing`, `Deliverables: 2 skipped,
+  1 partial of 6`, or `Deliverables: 6 rows, each Done or Not applicable`. It never refuses a
+  hand-back.
+- **`gonk.py file` hints at a Deliverables list** when the body has no `## Deliverables`
+  heading. It files as before.
+
+Workers get it by running `tools/worker.py` from the commit that merges this entry on `main`
+(or any later one): pull, then restart the loop.
