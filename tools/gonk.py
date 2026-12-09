@@ -2650,8 +2650,10 @@ def plain_text(value: str) -> str:
 def github_evidence(iri: str) -> tuple[str, str] | None:
     # Query strings and fragments do not select a different PR or workflow run.
     url = re.split(r"[?#]", iri, maxsplit=1)[0]
-    pr = GITHUB_PR_URL.fullmatch(re.sub(r"/(?:files|checks|commits)/?$", "", url))
-    run = GITHUB_RUN_URL.fullmatch(url)
+    pr = GITHUB_PR_URL.fullmatch(
+        re.sub(r"/(?:files|checks|commits(?:/[a-fA-F0-9]{40})?)/?$", "", url)
+    )
+    run = GITHUB_RUN_URL.fullmatch(re.sub(r"/job/[1-9][0-9]*/?$", "", url))
     if pr and pr[1].split("/")[1] not in (".", ".."):
         return "pull", f"repos/{pr[1]}/pulls/{pr[2]}"
     if run and run[1].split("/")[1] not in (".", ".."):
@@ -2673,6 +2675,8 @@ def read_github(gh: str, endpoint: str, *, pages: bool = False):
         # Never echo gh's output on failure: debug output may include credentials.
         status = re.search(rb"\(HTTP ([0-9]{3})\)", result.stderr)
         detail = f"HTTP {status[1].decode()}" if status else f"gh exit {result.returncode}"
+        if pages and b"unknown flag" in result.stderr and b"slurp" in result.stderr:
+            raise EvidenceCheckError("gh needs version 2.48.0 or newer for --paginate --slurp")
         raise EvidenceCheckError(f"GitHub could not be read ({detail})")
     try:
         value = json.loads(result.stdout)
@@ -2731,12 +2735,14 @@ def verify_github_evidence(gh: str, kind: str, endpoint: str) -> str:
         raise EvidenceCheckError(f"the pull request is not merged (state {state})")
     head = doc.get("head")
     candidates = [
-        ("merge", doc.get("merge_commit_sha")),
         ("head", head.get("sha") if isinstance(head, dict) else None),
+        ("merge", doc.get("merge_commit_sha")),
     ]
     seen = set()
     for label, sha in candidates:
         if sha is None:
+            if label == "head":
+                raise EvidenceCheckError("GitHub did not report a head commit SHA")
             continue
         if not isinstance(sha, str) or not GITHUB_SHA.fullmatch(sha):
             raise EvidenceCheckError(f"GitHub did not return a valid {label} commit SHA")
@@ -2746,7 +2752,7 @@ def verify_github_evidence(gh: str, kind: str, endpoint: str) -> str:
             if check_commit(gh, f"{repo}/commits/{sha}", label):
                 return (
                     f"the pull request is merged and its {label} commit checks "
-                    "passed or were skipped"
+                    f"passed or were skipped (commit {sha})"
                 )
     detail = "its commits had no checks" if seen else "GitHub did not report a commit SHA"
     raise EvidenceCheckError(f"the pull request is merged but {detail}")
@@ -2773,6 +2779,15 @@ def check_github_evidence(evidence: list[str]) -> bool:
     passed = True
     for iri, target in targets:
         iri = plain_text(iri)
+        noncanonical = re.match(r"(?i)^https?://(?:www\.)?github\.com(?=[:/?#]|$)", iri)
+        if noncanonical and not iri.startswith("https://github.com/"):
+            print(
+                f"Close refused for evidence {iri} because GitHub URLs must use the canonical "
+                "form https://github.com/<owner>/<repo>/....",
+                file=sys.stderr,
+            )
+            passed = False
+            continue
         if target is None:
             print(f"Evidence {iri} was not checked by the GitHub gate.")
             continue

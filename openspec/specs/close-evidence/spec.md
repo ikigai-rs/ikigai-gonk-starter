@@ -45,7 +45,7 @@ The dispatcher MUST check green CI and merge using existing authorization before
 The close CLI MUST offer an opt-in GitHub gate. It MUST use read-only calls through authenticated
 `gh` and refuse if verification cannot be performed for a supported URL. A pull request MUST
 be merged and have one or more checks or commit statuses, all completed with success or skipped,
-on its merge commit or, if that has no checks or statuses, its head commit. A workflow run MUST
+on its head commit or, if that has no checks or statuses, its merge commit. A workflow run MUST
 have a success conclusion. Other evidence MUST be identified as unchecked by the GitHub gate.
 
 The CLI MUST run each requested operator command directly, without a shell, with the numeric

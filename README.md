@@ -56,8 +56,8 @@ python3 tools/gonk.py close 12 --require-green \
 ```
 
 `--require-green` uses the GitHub CLI's existing sign-in on github.com and only reads.
-A GitHub PR must be merged. Its merge commit must have checks or commit statuses, or
-the tool checks the PR head instead if the merge commit has none. Every check on the
+A GitHub PR must be merged. Its head commit must have checks or commit statuses, or
+the tool checks the merge commit instead if the head has none. Every check on the
 selected commit must have succeeded or been skipped, and any commit statuses must be
 successful. No checks or statuses on either commit means refusal. An Actions run (or
 an explicit run attempt) must have concluded success. A recognized link cannot pass
@@ -67,7 +67,8 @@ by the GitHub gate, so the dispatcher still needs to verify it.
 Add repeatable `--require-check './verify-manifest --version 2'` to run your own checks,
 with or without `--require-green`. Each command is split into arguments without a shell
 and runs once with the numeric item and every evidence IRI appended in order. A nonzero
-exit prints that command's output and refuses the close. Supply only commands you trust.
+exit prints that command's output and refuses the close. These commands have no timeout.
+Supply only commands you trust.
 Any check failure prevents the close and all associated ledger writes.
 
 Set the top-level `close_require_green = true` in `.gonk/gonk.toml` to enable the
@@ -75,7 +76,10 @@ GitHub gate for `gonk.py close` by default. Use `--no-require-green --note "reas
 to bypass that default. The reason is recorded in the close note, and any explicit
 operator checks still run. With no key or flag, there is no GitHub gate. Older
 `gonk.py` versions ignore the key and do not enforce it, so upgrade dispatchers before
-relying on the repository default.
+relying on the repository default: an older version can close even a failed run unchecked.
+The hub profile's `hub.py close` also enforces this default and has no override flag;
+use `gonk.py close` with the noted override when needed. GitHub CLI 2.48.0 or newer
+is required for paginated check reads.
 
 ### Evidence before there is a forge
 

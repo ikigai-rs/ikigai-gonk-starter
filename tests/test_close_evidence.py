@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
+import importlib.util
+import io
 import json
 import os
+import subprocess
 import sys
 import unittest
 from unittest.mock import patch
@@ -106,20 +110,62 @@ raise SystemExit("Unexpected gh call")
 
     def test_merged_pull_with_success_and_skipped_checks_closes(self):
         self.pr()
-        self.commit(MERGE, [check(), check("optional", "skipped")])
+        self.commit(HEAD, [check(), check("optional", "skipped")])
         code, out, err = self.close(PULL)
         self.assertEqual((code, err), (0, ""))
         self.assertIn(f"Checked evidence {PULL} and found that the pull request is merged", out)
         self.assertIn(f' evidence="{PULL}"', self.fake.calls[0][0])
         self.assertEqual(self.calls(), [argv for argv, _ in self.answers])
 
-    def test_head_checks_are_used_if_merge_has_none(self):
+    def test_head_checks_are_used_for_checks_tab_url(self):
         self.pr()
-        self.commit(MERGE, [])
         self.commit(HEAD, [check()])
         code, out, _ = self.close(PULL + "/checks?tab=x#summary")
         self.assertEqual(code, 0)
         self.assertIn("head commit checks passed", out)
+
+    def test_head_failure_refuses_even_if_merge_is_green(self):
+        self.pr()
+        self.commit(HEAD, [check(conclusion="failure")])
+        self.commit(MERGE, [check()])
+        self.assert_refused(self.close(PULL), "head commit was not green")
+
+    def test_head_green_does_not_read_pending_merge(self):
+        self.pr()
+        self.commit(HEAD, [check()])
+        self.commit(MERGE, [check(status="in_progress")])
+        code, out, _ = self.close(PULL)
+        self.assertEqual(code, 0)
+        self.assertIn("head commit checks passed", out)
+        self.assertFalse(any(MERGE in str(call) for call in self.calls()))
+
+    def test_merge_fallback_when_head_empty(self):
+        self.pr()
+        self.commit(HEAD, [])
+        self.commit(MERGE, [check()])
+        code, out, _ = self.close(PULL)
+        self.assertEqual(code, 0)
+        self.assertIn("merge commit checks passed", out)
+
+    def test_url_variants_are_checked(self):
+        self.pr()
+        self.commit(HEAD, [check()])
+        self.api("actions/runs/5", {"conclusion": "success"})
+        for url in (PULL + "/files", PULL + "/commits/" + HEAD, RUN + "/job/123"):
+            with self.subTest(url=url):
+                code, out, _ = self.close(url)
+                self.assertEqual(code, 0)
+                self.assertIn("Checked evidence", out)
+
+    def test_noncanonical_github_hosts_are_refused(self):
+        for url in (
+            PULL.replace("github.com", "GitHub.com"),
+            PULL.replace("https://", "http://"),
+            PULL.replace("github.com", "www.github.com"),
+        ):
+            with self.subTest(url=url):
+                self.assert_refused(self.close(url), "canonical", "https://github.com/")
+        self.assertEqual(self.calls(), [])
 
     def test_open_pull_refuses_without_requesting_checks(self):
         self.pr(merged=False)
@@ -128,7 +174,7 @@ raise SystemExit("Unexpected gh call")
 
     def test_failed_check_on_second_page_refuses_without_falling_back(self):
         self.pr()
-        self.commit(MERGE, [check()], [check("lint", "failure")])
+        self.commit(HEAD, [check()], [check("lint", "failure")])
         err = self.assert_refused(self.close(PULL), PULL, "check 'lint' reported failure")
         self.assertEqual(len(err.splitlines()), 1)
         self.assertTrue(err.endswith(".\n"))
@@ -136,7 +182,7 @@ raise SystemExit("Unexpected gh call")
 
     def test_pending_check_and_failed_commit_status_refuse(self):
         self.pr()
-        self.commit(MERGE, [check("lint\x1b", None, "in_progress")], statuses=1, state="failure")
+        self.commit(HEAD, [check("lint\x1b", None, "in_progress")], statuses=1, state="failure")
         err = self.assert_refused(
             self.close(PULL), PULL, "reported in progress", "combined commit status was failure"
         )
@@ -186,8 +232,41 @@ raise SystemExit("Unexpected gh call")
 
     def test_malformed_checks_refuse_instead_of_falling_back(self):
         self.pr()
-        self.api(f"commits/{MERGE}/check-runs?per_page=100", [{}], paginate=True)
+        self.api(f"commits/{HEAD}/check-runs?per_page=100", [{}], paginate=True)
         self.assert_refused(self.close(PULL), PULL, "did not return a check run list")
+
+    def test_non_json_response_refuses(self):
+        self.answers.append(([*GET, f"{REPO}/pulls/8"], {"raw": "unused"}))
+        original = self.stub.read_text()
+        malformed = (
+            "print('not JSON') if args != " + repr(AUTH) + " else print(json.dumps(response))"
+        )
+        self.stub.write_text(original.replace("print(json.dumps(response))", malformed))
+        self.assert_refused(self.close(PULL), "GitHub returned unexpected JSON")
+
+    def test_lookalike_hosts_are_unchecked_without_gh(self):
+        urls = ("https://github.com.evil.test/o/r/pull/8", "https://ghe.example/o/r/pull/8")
+        code, out, _ = self.close(*urls)
+        self.assertEqual(code, 0)
+        for url in urls:
+            self.assertIn(f"Evidence {url} was not checked", out)
+        self.assertEqual(self.calls(), [])
+
+    def test_github_read_timeout_refuses(self):
+        import gonk
+
+        def timeout(*args, **kwargs):
+            self.assertEqual(kwargs.get("timeout"), 60)
+            raise subprocess.TimeoutExpired("gh", 60)
+
+        with patch.object(gonk.subprocess, "run", side_effect=timeout):
+            with self.assertRaisesRegex(gonk.EvidenceCheckError, "timed out"):
+                gonk.read_github("gh", "repos/o/r/pulls/8")
+
+    def test_old_gh_names_required_version(self):
+        self.pr()
+        self.api(f"commits/{HEAD}/check-runs?per_page=100", "unknown flag: --slurp", paginate=True)
+        self.assert_refused(self.close(PULL), "version 2.48.0 or newer")
 
     def test_operator_checks_each_receive_number_and_all_iris_without_a_shell(self):
         script = self.repo / "verify proof.py"
@@ -238,6 +317,34 @@ raise SystemExit("Unexpected gh call")
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(self.calls(), [])
         self.assertEqual(self.fake.calls[0][1], f"Evidence: {RUN}\n\n{note}")
+
+    def test_older_cli_ignores_default_when_history_is_available(self):
+        old = subprocess.run(
+            ["git", "show", "a88a3c27:tools/gonk.py"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if old.returncode:
+            self.skipTest("historical revision is unavailable in this checkout")
+        path = self.repo / "old_gonk.py"
+        path.write_text(old.stdout)
+        spec = importlib.util.spec_from_file_location("old_gonk_upgrade", path)
+        module = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {spec.name: module}):
+            spec.loader.exec_module(module)
+            self.default_on()
+            with (
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                code = module.main(
+                    ["--repo", str(self.repo), "close", "12", "--evidence", RUN],
+                    make_ikigai=self.fake,
+                )
+        self.assertEqual(code, 0)
+        self.assertTrue(self.fake.calls)
+        self.assertEqual(self.calls(), [])
 
     def test_non_boolean_default_refuses(self):
         self.default_on('"yes"')
