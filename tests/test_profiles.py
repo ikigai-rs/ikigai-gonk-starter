@@ -446,6 +446,24 @@ class Hub(unittest.TestCase):
             ],
         )
 
+    def test_close_honors_configured_gate_without_override(self):
+        url = "https://github.com/acme/library/pull/7"
+        with (self.repo / ".gonk" / "gonk.toml").open("a") as config:
+            config.write("\nclose_require_green = true\n")
+        merged = {"state": "MERGED", "url": url, "mergeCommit": {"oid": "a" * 40}}
+        result = subprocess.CompletedProcess([], 0, json.dumps(merged), "")
+        fake = FakeIkigai()
+        with (
+            mock.patch.object(self.hub.subprocess, "run", return_value=result),
+            mock.patch.object(self.hub.gonk, "check_github_evidence", return_value=False) as gate,
+        ):
+            code, _, _ = run_tool(self.hub.main, self.repo, ["close", "12", "--pr", url], fake)
+        self.assertEqual(code, 2)
+        self.assertEqual(fake.calls, [])
+        gate.assert_called_once()
+        with self.assertRaises(SystemExit):
+            self.hub.parser().parse_args(["close", "12", "--pr", url, "--no-require-green"])
+
     def test_close_refuses_unverified_merges_without_writing(self):
         url = "https://github.com/acme/library/pull/7"
         merged = {"state": "MERGED", "url": url, "mergeCommit": {"oid": "a" * 40}}

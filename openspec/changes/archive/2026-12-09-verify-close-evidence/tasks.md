@@ -1,0 +1,1 @@
+- [x] 1. Verify explicitly supplied evidence before a guarded close, with CLI and config controls, tests and dispatcher documentation (Verified close evidence)

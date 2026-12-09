@@ -47,11 +47,45 @@ close step with `python3 tools/hub.py close 12 --pr <PR URL>` (or `just hub-clos
 it verifies the PR is merged before recording both IRIs. A worker's hand-back proposes
 evidence and leaves closing to the dispatcher.
 
+### Verify evidence before a dispatcher closes
+
+```sh
+python3 tools/gonk.py close 12 --require-green \
+  --evidence https://github.com/owner/repo/pull/34 \
+  --evidence https://github.com/owner/repo/actions/runs/56
+```
+
+`--require-green` uses the GitHub CLI's existing sign-in on github.com and only reads.
+A GitHub PR must be merged. Its head commit must have checks or commit statuses, or
+the tool checks the merge commit instead if the head has none. Every check on the
+selected commit must have succeeded or been skipped, and any commit statuses must be
+successful. No checks or statuses on either commit means refusal. An Actions run (or
+an explicit run attempt) must have concluded success. A recognized link cannot pass
+if `gh` is missing, signed out, or unable to read it. Each other IRI is named as unchecked
+by the GitHub gate, so the dispatcher still needs to verify it.
+
+Add repeatable `--require-check './verify-manifest --version 2'` to run your own checks,
+with or without `--require-green`. Each command is split into arguments without a shell
+and runs once with the numeric item and every evidence IRI appended in order. A nonzero
+exit prints that command's output and refuses the close. These commands have no timeout.
+Supply only commands you trust.
+Any check failure prevents the close and all associated ledger writes.
+
+Set the top-level `close_require_green = true` in `.gonk/gonk.toml` to enable the
+GitHub gate for `gonk.py close` by default. Use `--no-require-green --note "reason"`
+to bypass that default. The reason is recorded in the close note, and any explicit
+operator checks still run. With no key or flag, there is no GitHub gate. Older
+`gonk.py` versions ignore the key and do not enforce it, so upgrade dispatchers before
+relying on the repository default: an older version can close even a failed run unchecked.
+The hub profile's `hub.py close` also enforces this default and has no override flag;
+use `gonk.py close` with the noted override when needed. GitHub CLI 2.48.0 or newer
+is required for paginated check reads.
+
 ### Evidence before there is a forge
 
 `report` accepts any `http(s)` URL; `close` also accepts other absolute IRIs. These
-checks validate the shape, not what the evidence points at. The rules ask for the pull request, and a repository with no remote yet has none,
-so the easy wrong answer is a made-up one. Give gonk the repository as a browse root instead
+checks validate the shape by default, not what the evidence points at. The rules ask for a
+pull request, but a repository with no remote yet has none. Give gonk the repository as a browse root instead
 (`gonk.browse.root = "<name>=<path to this checkout>"` in gonk's `config.toml`, then restart
 gonk) and use gonk's own page for what changed as the evidence, with the commit in the note:
 

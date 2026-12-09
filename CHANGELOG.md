@@ -8,6 +8,12 @@ needs to run to get it.
 
 Additive: nothing that worked before changes.
 
+- **Verify close evidence before writing to the ledger** (ledger item 4829). Dispatchers
+  can use `close --require-green` to verify merged PRs and successful Actions runs through
+  read-only GitHub CLI calls, and repeat `--require-check` for their own commands.
+  Repositories can set `close_require_green = true` in `.gonk/gonk.toml` and require a
+  recorded note for an explicit bypass.
+
 - **A `## Deliverables` table in every pull request** (ledger item 4760). The worker brief
   (rule 5) and `AGENTS.md` (section 4) ask for a `Deliverable | Result | Evidence` table, one
   row per step, deliverable or test the item asks for, each Done, Partial, Skipped or Not
