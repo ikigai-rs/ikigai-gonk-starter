@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from support import FakeIkigai, ok, scratch_repo
@@ -22,6 +23,7 @@ OTHER = "https://example.test/proof?x=1&y=2"
 MERGE = "a" * 40
 HEAD = "b" * 40
 AUTH = ["auth", "status", "--hostname", "github.com"]
+FIXTURES = Path(__file__).parent / "fixtures"
 GET = ["api", "--hostname", "github.com", "--method", "GET"]
 
 
@@ -263,6 +265,26 @@ raise SystemExit("Unexpected gh call")
             with self.assertRaisesRegex(gonk.EvidenceCheckError, "timed out"):
                 gonk.read_github("gh", "repos/o/r/pulls/8")
 
+    def test_gh_auth_status_that_never_returns_refuses(self):
+        import gonk
+
+        real = subprocess.run
+
+        def hang(argv, *args, **kwargs):
+            if argv[1:3] == ["auth", "status"]:
+                self.assertEqual(kwargs.get("timeout"), 60)
+                raise subprocess.TimeoutExpired(argv, 60)
+            return real(argv, *args, **kwargs)
+
+        with patch.object(gonk.subprocess, "run", side_effect=hang):
+            err = self.assert_refused(
+                self.close(PULL),
+                f"Close refused for evidence {PULL} because gh could not confirm sign-in "
+                "to github.com.",
+            )
+        self.assertEqual(self.calls(), [])
+        self.assertNotIn("Traceback", err)
+
     def test_old_gh_names_required_version(self):
         self.pr()
         self.api(f"commits/{HEAD}/check-runs?per_page=100", "unknown flag: --slurp", paginate=True)
@@ -318,32 +340,32 @@ raise SystemExit("Unexpected gh call")
         self.assertEqual(self.calls(), [])
         self.assertEqual(self.fake.calls[0][1], f"Evidence: {RUN}\n\n{note}")
 
-    def test_older_cli_ignores_default_when_history_is_available(self):
-        old = subprocess.run(
-            ["git", "show", "a88a3c27:tools/gonk.py"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if old.returncode:
-            self.skipTest("historical revision is unavailable in this checkout")
-        path = self.repo / "old_gonk.py"
-        path.write_text(old.stdout)
-        spec = importlib.util.spec_from_file_location("old_gonk_upgrade", path)
+    def test_older_cli_ignores_the_default_key_and_closes_unchecked(self):
+        # A frozen cut of tools/gonk.py from before the key (see the fixture's docstring), so
+        # this runs in a one-commit checkout and never reads this repository's history.
+        path = FIXTURES / "upgrade" / "gonk_before_require_green.py"
+        code_after_docstring = path.read_text().split('"""', 2)[2]
+        self.assertNotIn("close_require_green", code_after_docstring)
+        spec = importlib.util.spec_from_file_location("gonk_before_require_green", path)
         module = importlib.util.module_from_spec(spec)
         with patch.dict(sys.modules, {spec.name: module}):
             spec.loader.exec_module(module)
-            self.default_on()
-            with (
-                contextlib.redirect_stdout(io.StringIO()),
-                contextlib.redirect_stderr(io.StringIO()),
-            ):
-                code = module.main(
-                    ["--repo", str(self.repo), "close", "12", "--evidence", RUN],
-                    make_ikigai=self.fake,
-                )
-        self.assertEqual(code, 0)
-        self.assertTrue(self.fake.calls)
+        self.default_on()
+        self.api("actions/runs/5", {"conclusion": "failure"})
+        (self.bin / "answers.json").write_text(json.dumps(self.answers))
+        with (
+            patch.dict(os.environ, {"PATH": str(self.bin)}),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            closed = module.main(
+                ["--repo", str(self.repo), "close", "12", "--evidence", RUN],
+                make_ikigai=self.fake,
+            )
+        self.assertEqual(closed, 0)
+        self.assertEqual(len(self.fake.calls), 1)
+        self.assertIn("item=12 reason=done", self.fake.calls[0][0])
+        self.assertIn(f"evidence={json.dumps(RUN)}", self.fake.calls[0][0])
         self.assertEqual(self.calls(), [])
 
     def test_non_boolean_default_refuses(self):
