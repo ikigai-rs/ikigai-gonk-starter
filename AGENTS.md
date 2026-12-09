@@ -19,7 +19,7 @@ python3 tools/gonk.py next                         # what is ready, ranked, and 
 python3 tools/gonk.py claim 12                     # take item 12, on a 30-minute lease
 # reproduce, fix, open a PR, get CI green
 python3 tools/gonk.py report 12 --evidence <PR URL>   # the evidence as a comment; hand it back
-python3 tools/gonk.py close 12 --evidence <PR URL>    # the dispatcher, once the evidence holds
+python3 tools/gonk.py close 12 --evidence <PR URL> --require-green  # the dispatcher, once merged
 ```
 
 Two roles, and one person may hold both. **Whoever does the work** claims the item, does it,
@@ -123,6 +123,11 @@ reproduction that shows it is not a defect. `report` and `close` both refuse wit
 `--evidence <URL>`, and both record it as a comment, so a later reader can check it. The
 dispatcher closes the item only after checking that evidence (the pull request merged, with
 green CI); a close is the dispatcher's statement that the evidence holds, not the worker's.
+For GitHub evidence, the dispatcher can use `close --require-green` to check the merge
+and CI before the ledger write. Verify links it names as unchecked yourself, or supply
+`--require-check` for a rule the tool cannot know. If `.gonk/gonk.toml` sets
+`close_require_green = true`, bypassing it requires `--no-require-green --note "reason"`,
+which leaves the reason on the close.
 A rejection says why and where the item goes next: `reject` refuses without `--note`, so the
 next holder is not left guessing, and without `--redispatch` (dispatch it again) or `--park` (take
 its `worker:` labels off), because a reject alone leaves it skipped by the worker that handed it back.

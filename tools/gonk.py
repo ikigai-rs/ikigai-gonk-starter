@@ -2632,9 +2632,212 @@ def close_pr_aliases(cfg: Config, ikigai: Ikigai, number: int, evidence: list[st
             print(f"Alias gh:{value} was refused: {detail}", file=sys.stderr)
 
 
+GITHUB_RUN_URL = re.compile(
+    r"https://github\.com/([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+)"
+    r"/actions/runs/([1-9][0-9]*)(/attempts/[1-9][0-9]*)?/?\Z"
+)
+GITHUB_SHA = re.compile(r"[a-fA-F0-9]{40}")
+
+
+class EvidenceCheckError(Exception):
+    """A plain-language reason a piece of evidence could not pass."""
+
+
+def plain_text(value: str) -> str:
+    return "".join(char if char.isprintable() else " " for char in value)
+
+
+def github_evidence(iri: str) -> tuple[str, str] | None:
+    # Query strings and fragments do not select a different PR or workflow run.
+    url = re.split(r"[?#]", iri, maxsplit=1)[0]
+    pr = GITHUB_PR_URL.fullmatch(re.sub(r"/(?:files|checks|commits)/?$", "", url))
+    run = GITHUB_RUN_URL.fullmatch(url)
+    if pr and pr[1].split("/")[1] not in (".", ".."):
+        return "pull", f"repos/{pr[1]}/pulls/{pr[2]}"
+    if run and run[1].split("/")[1] not in (".", ".."):
+        return "run", f"repos/{run[1]}/actions/runs/{run[2]}{run[3] or ''}"
+    return None
+
+
+def read_github(gh: str, endpoint: str, *, pages: bool = False):
+    argv = [gh, "api", "--hostname", "github.com", "--method", "GET", endpoint]
+    if pages:
+        argv += ["--paginate", "--slurp"]
+    try:
+        result = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        raise EvidenceCheckError("the GitHub read timed out") from None
+    except OSError:
+        raise EvidenceCheckError("gh could not be run") from None
+    if result.returncode:
+        # Never echo gh's output on failure: debug output may include credentials.
+        status = re.search(rb"\(HTTP ([0-9]{3})\)", result.stderr)
+        detail = f"HTTP {status[1].decode()}" if status else f"gh exit {result.returncode}"
+        raise EvidenceCheckError(f"GitHub could not be read ({detail})")
+    try:
+        value = json.loads(result.stdout)
+        if not pages and isinstance(value, dict):
+            return value
+        if pages and isinstance(value, list) and value and all(isinstance(p, dict) for p in value):
+            return value
+    except ValueError:
+        pass
+    raise EvidenceCheckError("GitHub returned unexpected JSON")
+
+
+def github_result(value) -> str:
+    if isinstance(value, str) and re.fullmatch(r"[a-z_]+", value):
+        return value.replace("_", " ")
+    return "not reported"
+
+
+def check_commit(gh: str, endpoint: str, label: str) -> bool:
+    pages = read_github(gh, f"{endpoint}/check-runs?per_page=100", pages=True)
+    checks = []
+    for page in pages:
+        runs = page.get("check_runs")
+        if not isinstance(runs, list) or not all(isinstance(run, dict) for run in runs):
+            raise EvidenceCheckError("GitHub did not return a check run list")
+        checks.extend(runs)
+    failures = []
+    for check in checks:
+        status, conclusion = check.get("status"), check.get("conclusion")
+        if status != "completed" or conclusion not in ("success", "skipped"):
+            name = check.get("name")
+            name = plain_text(name) if isinstance(name, str) and name else "unnamed"
+            result = conclusion if status == "completed" else status
+            failures.append(f"check {name!r} reported {github_result(result)}")
+    # A legacy commit status can fail even when every Checks API run passed.
+    combined = read_github(gh, f"{endpoint}/status")
+    count, state = combined.get("total_count"), combined.get("state")
+    if type(count) is not int or count < 0 or state not in ("success", "pending", "failure"):
+        raise EvidenceCheckError("GitHub did not return a combined commit status")
+    if count and state != "success":
+        failures.append(f"combined commit status was {state}")
+    if failures:
+        raise EvidenceCheckError(f"the {label} commit was not green (" + ", ".join(failures) + ")")
+    return bool(checks or count)
+
+
+def verify_github_evidence(gh: str, kind: str, endpoint: str) -> str:
+    doc = read_github(gh, endpoint)
+    if kind == "run":
+        if doc.get("conclusion") != "success":
+            result = doc.get("conclusion") or doc.get("status")
+            raise EvidenceCheckError(f"the workflow run reported {github_result(result)}")
+        return "the workflow run concluded success"
+    if doc.get("merged") is not True:
+        state = github_result(doc.get("state"))
+        raise EvidenceCheckError(f"the pull request is not merged (state {state})")
+    head = doc.get("head")
+    candidates = [
+        ("merge", doc.get("merge_commit_sha")),
+        ("head", head.get("sha") if isinstance(head, dict) else None),
+    ]
+    seen = set()
+    for label, sha in candidates:
+        if sha is None:
+            continue
+        if not isinstance(sha, str) or not GITHUB_SHA.fullmatch(sha):
+            raise EvidenceCheckError(f"GitHub did not return a valid {label} commit SHA")
+        if sha not in seen:
+            seen.add(sha)
+            repo = endpoint.rsplit("/pulls/", 1)[0]
+            if check_commit(gh, f"{repo}/commits/{sha}", label):
+                return (
+                    f"the pull request is merged and its {label} commit checks "
+                    "passed or were skipped"
+                )
+    detail = "its commits had no checks" if seen else "GitHub did not report a commit SHA"
+    raise EvidenceCheckError(f"the pull request is merged but {detail}")
+
+
+def check_github_evidence(evidence: list[str]) -> bool:
+    targets = [(iri, github_evidence(iri)) for iri in evidence]
+    gh = shutil.which("gh") if any(target for _, target in targets) else None
+    problem = None
+    if gh is None:
+        problem = "gh is missing, so install GitHub CLI from https://cli.github.com/"
+    else:
+        try:
+            auth = subprocess.run(
+                [gh, "auth", "status", "--hostname", "github.com"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=60,
+            )
+            if auth.returncode:
+                problem = "gh is not signed in to github.com, so run gh auth login"
+        except (OSError, subprocess.TimeoutExpired):
+            problem = "gh could not confirm sign-in to github.com"
+    passed = True
+    for iri, target in targets:
+        iri = plain_text(iri)
+        if target is None:
+            print(f"Evidence {iri} was not checked by the GitHub gate.")
+            continue
+        try:
+            if problem:
+                raise EvidenceCheckError(problem)
+            result = verify_github_evidence(gh, *target)
+            print(f"Checked evidence {iri} and found that {result}.")
+        except EvidenceCheckError as exc:
+            print(f"Close refused for evidence {iri} because {exc}.", file=sys.stderr)
+            passed = False
+    return passed
+
+
+def check_operator_evidence(commands: list[str], item: int, evidence: list[str]) -> bool:
+    passed = True
+    for index, command in enumerate(commands, 1):
+        output = ""
+        try:
+            argv = shlex.split(command)
+            if not argv:
+                raise ValueError
+            result = subprocess.run(
+                [*argv, str(item), *evidence],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                errors="replace",
+            )
+            if not result.returncode:
+                continue
+            problem = f"operator check {index} exited with status {result.returncode}"
+            output = result.stdout
+        except ValueError:
+            problem = f"operator check {index} is not a valid command"
+        except OSError as exc:
+            problem = f"operator check {index} could not run ({exc.strerror})"
+        passed = False
+        for iri in evidence:
+            print(
+                f"Close refused for evidence {plain_text(iri)} because {problem}.", file=sys.stderr
+            )
+        for line in output.splitlines():
+            print(plain_text(line), file=sys.stderr)
+    return passed
+
+
 def cmd_close(args, cfg: Config, make_ikigai) -> int:
     need(cfg, "ledger", "target")
     note = evidence_note(args, cfg)
+    default = read_toml(cfg.gonk_toml).get("close_require_green", False)
+    if not isinstance(default, bool):
+        raise ConfigError(f"{cfg.gonk_toml} requires close_require_green to be a boolean.")
+    # The hub also calls cmd_close, but its parser has no verification flags of its own.
+    explicit = getattr(args, "require_green", None)
+    if default and explicit is False and not (args.note or "").strip():
+        raise ConfigError("Close refused because --no-require-green needs --note saying why.")
+    green = default if explicit is None else explicit
+    github_ok = not green or check_github_evidence(args.evidence)
+    operator_ok = check_operator_evidence(
+        getattr(args, "require_check", []), args.item, args.evidence
+    )
+    if not (github_ok and operator_ok):
+        return 2
     return close_item(cfg, make_ikigai(cfg.target), args.item, args.reason, args.evidence, note)
 
 
@@ -3212,6 +3415,17 @@ def parser() -> argparse.ArgumentParser:
     )
     s.add_argument("--reason", default="done", choices=CLOSE_REASONS)
     s.add_argument("--note")
+    s.add_argument(
+        "--require-green",
+        action=argparse.BooleanOptionalAction,
+        help="require merged GitHub PRs with green checks and successful Actions runs",
+    )
+    s.add_argument(
+        "--require-check",
+        action="append",
+        default=[],
+        help="run a command with the item number and all evidence IRIs (repeatable, no shell)",
+    )
     s.set_defaults(run=cmd_close)
 
     s = sub.add_parser(
