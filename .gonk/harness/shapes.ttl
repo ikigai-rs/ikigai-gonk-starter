@@ -24,6 +24,8 @@
 @prefix sh:      <http://www.w3.org/ns/shacl#> .
 @prefix xsd:     <http://www.w3.org/2001/XMLSchema#> .
 
+hsh:rootShape a sh:PropertyShape ; sh:path harness:rootShape ; sh:nodeKind sh:IRI .
+
 # ── a guide ────────────────────────────────────────────────────────────────────────────────
 
 hsh:GuideShape a sh:NodeShape ;
@@ -32,7 +34,7 @@ hsh:GuideShape a sh:NodeShape ;
     sh:closed true ;
     sh:property hsh:guide-type, hsh:guide-label, hsh:guide-comment, hsh:guide-direction,
         hsh:guide-execution, hsh:guide-stage, hsh:guide-category, hsh:guide-statedIn,
-        hsh:guide-section, hsh:guide-existsFor, hsh:guide-uncheckedBecause .
+        hsh:guide-section, hsh:guide-existsFor, hsh:guide-uncheckedBecause, hsh:rootShape .
 
 hsh:guide-type a sh:PropertyShape ; sh:path rdf:type ; sh:nodeKind sh:IRI .
 
@@ -86,7 +88,8 @@ hsh:ControlShape a sh:NodeShape ;
         hsh:control-enforcedAt, hsh:control-existsFor, hsh:control-firedBy,
         hsh:control-noFiringTest, hsh:control-wiredBy, hsh:control-wired,
         hsh:control-example, hsh:control-counterExample, hsh:control-appliesTo,
-        hsh:control-matchesOn, hsh:control-pattern, hsh:control-patternDialect, hsh:control-says .
+        hsh:control-matchesOn, hsh:control-pattern, hsh:control-patternDialect, hsh:control-says,
+        hsh:rootShape .
 
 hsh:control-type a sh:PropertyShape ; sh:path rdf:type ; sh:nodeKind sh:IRI .
 

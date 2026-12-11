@@ -24,7 +24,7 @@
 #
 # SHAPES: .gonk/harness/shapes.ttl, closed SHACL shapes for harness:Guide and harness:Control,
 # whose own IRIs are under https://ikigai-rs.dev/ns/harness/shapes#; this file names no term
-# outside this namespace but the W3C's (rdf, rdfs, owl, xsd) and ikigai-log's.
+# outside this namespace but the W3C's (rdf, rdfs, owl, sh, xsd) and ikigai-log's.
 #
 # FORMAT: the Turtle subset tools/harness.py reads (its docstring says which). No blank nodes.
 
@@ -33,12 +33,13 @@
 @prefix owl:     <http://www.w3.org/2002/07/owl#> .
 @prefix rdf:     <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
 @prefix rdfs:    <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix sh:      <http://www.w3.org/ns/shacl#> .
 @prefix xsd:     <http://www.w3.org/2001/XMLSchema#> .
 
 <https://ikigai-rs.dev/ns/harness#> a owl:Ontology ;
     rdfs:label "ikigai harness vocabulary" ;
     rdfs:comment "Terms for describing the harness a coding agent works in: its controls (guides and sensors), where and when each acts, what it regulates, the tests that show a sensor can fire, the log of every time one does, and the coverage questions asked of both." ;
-    owl:versionInfo "0.6.0" .
+    owl:versionInfo "0.6.1" .
 
 # ── controls ───────────────────────────────────────────────────────────────────────────────
 
@@ -58,6 +59,11 @@ harness:Incident a rdfs:Class ;
 harness:Pack a rdfs:Class ;
     rdfs:label "Pack" ;
     rdfs:comment "A harness graph that applies to many repositories at once: an operator's rules, enforced by hooks in every repository its agents work in. Named urn:iki:harness:pack:name:{pack}, with an rdfs:label and an owl:versionInfo. Which repositories it reaches is a SHACL node shape over root descriptions (urn:repo:{root}:description) that the pack names; its guides, controls and incidents keep their own IRIs." .
+
+harness:rootShape a rdf:Property ;
+    rdfs:range sh:NodeShape ;
+    rdfs:label "rootShape" ;
+    rdfs:comment "the SHACL node shape that says which repositories this pack, guide, control or incident reaches; a member may narrow its pack's shape with its own" .
 
 harness:adopts a rdf:Property ;
     rdfs:range harness:Pack ;
@@ -324,7 +330,7 @@ harness:appliesTo a rdf:Property ;
     rdfs:domain harness:HookRule ;
     rdfs:range xsd:string ;
     rdfs:label "appliesTo" ;
-    rdfs:comment "The name of a tool this rule applies to, as the agent's harness names it (`Bash`, `Edit`). Repeated for each tool." .
+    rdfs:comment "Only the name of a tool a hook rule (or control) applies to, as a string named by the agent's harness (`Bash`, `Edit`). Repeated for each tool. Repository reach is harness:rootShape." .
 
 harness:matchesOn a rdf:Property ;
     rdfs:domain harness:HookRule ;
