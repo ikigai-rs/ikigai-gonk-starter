@@ -8,6 +8,11 @@ needs to run to get it.
 
 Additive: nothing that worked before changes.
 
+- **Separate repository reach from tool selection** (ledger item 4917). Harness vocabulary
+  0.6.1 adds `harness:rootShape` for a pack or member’s repository reach;
+  `harness:appliesTo` remains the tool name for hook rules and controls. Consumers using
+  `appliesTo` for a pack shape can move to `rootShape`.
+
 - **Verify close evidence before writing to the ledger** (ledger item 4829). Dispatchers
   can use `close --require-green` to verify merged PRs and successful Actions runs through
   read-only GitHub CLI calls, and repeat `--require-check` for their own commands.

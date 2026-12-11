@@ -314,6 +314,22 @@ class TheGraphAgrees(unittest.TestCase):
         self.assertEqual(len(versions), 1, versions)
         self.assertRegex(versions[0], r"\A\d+\.\d+\.\d+\Z")
 
+    def test_repository_reach_has_a_distinct_domainless_property(self):
+        vocab = harness.read_graph(ROOT / harness.VOCAB_FILE)
+        root_shape = harness.I(H + "rootShape")
+        self.assertIn(harness.RDF + "Property", vocab.values(root_shape, harness.RDF_TYPE))
+        self.assertEqual(vocab.values(root_shape, harness.RDFS + "domain"), [])
+        self.assertEqual(
+            vocab.values(root_shape, harness.RDFS + "range"),
+            ["http://www.w3.org/ns/shacl#NodeShape"],
+        )
+        applies = harness.I(H + "appliesTo")
+        self.assertEqual(vocab.values(applies, harness.RDFS + "domain"), [H + "HookRule"])
+        self.assertEqual(
+            vocab.values(applies, harness.RDFS + "range"),
+            ["http://www.w3.org/2001/XMLSchema#string"],
+        )
+
     def test_every_term_the_authors_tooling_defines_is_defined_here_the_same_way(self):
         """The authors' own tooling describes its harness in this namespace, in a private
         vocabulary file whose comments cannot be published. This file is the public definition,
@@ -431,6 +447,15 @@ class TheShapes(unittest.TestCase):
                 "(harness:statedIn: has none, needs at least 1)"
             ],
         )
+
+    def test_root_shape_accepts_only_iris_for_guides_and_controls(self):
+        for entry, field in [(self.GUIDE, "harness:statedIn"), (self.SENSOR, "harness:outcome")]:
+            with self.subTest(entry=entry):
+                self.assertEqual(
+                    self.edited(entry, field, "harness:rootShape <urn:shape:repo> ; " + field), []
+                )
+                errors = self.edited(entry, field, 'harness:rootShape "shape" ; ' + field)
+                self.assertTrue(any("harness:rootShape" in error for error in errors), errors)
 
     def test_the_shapes_are_closed(self):
         out = self.edited(
