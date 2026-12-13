@@ -36,6 +36,16 @@ What is refused:
   to a remote whose URL is not under github.com/ikigai-rs/. A push to a local path or
   `file://` URL is not a post and goes through (the tests of this repository do it).
 
+One repository outside ikigai-rs may be allowed, per run: the item's OWN repository, when the
+worker's configuration names it in an explicit `[repos.<name>]` stanza (`github =
+"owner/name"`). tools/worker.py puts that slug in `IKIGAI_UPSTREAM_GUARD_REPO` for the agent it
+runs on that item (`guard_env`), and the guard then treats that one repository as it treats one
+under ikigai-rs: a push, a pull request, a comment. Only that repository, never its owner (a
+`gh repo create` or an `orgs/...` call there stays refused), and only for that item's run. The
+stanza is the operator's decision to admit the repository (bsletten/resmud, ledger item 4668:
+three runs did the work and could not push it); an item on an ikigai-rs repository gets no
+allowance at all.
+
 It is a guard against a mistake, not a boundary against a hostile agent: the agent runs as an
 account that could call the real program by other means. The capability fix is a token that
 cannot write outside ikigai-rs (a GitHub App installed only there; worker/README.md, "The
@@ -137,6 +147,31 @@ REPO_URL = re.compile(
 
 def under_org(owner: str) -> bool:
     return owner.lower() == ORG
+
+
+# The one repository outside ORG this run may post to: the item's own, named by an explicit
+# `[repos.<name>]` stanza in the worker's configuration (tools/worker.py, `guard_env`).
+ALLOW_ENV = "IKIGAI_UPSTREAM_GUARD_REPO"
+_SLUG = re.compile(r"^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$")
+
+
+def allowed_repo() -> tuple[str, str] | None:
+    """(owner, repo) of the repository this run may post to outside ORG, or None. Read from the
+    guard's own environment, never from a `VAR=value` prefix on the command it checks."""
+    raw = os.environ.get(ALLOW_ENV, "").strip()
+    if not _SLUG.match(raw):
+        return None
+    owner, repo = raw.split("/")
+    return owner.lower(), repo.lower().removesuffix(".git")
+
+
+def permitted(owner: str, repo: str) -> bool:
+    """Whether a post to the repository owner/repo is allowed: under ORG, or the one repository
+    this run's item names (`allowed_repo`)."""
+    if under_org(owner):
+        return True
+    allowed = allowed_repo()
+    return allowed is not None and (owner.lower(), repo.lower().removesuffix(".git")) == allowed
 
 
 def odd_path(url: str) -> bool:
@@ -455,7 +490,7 @@ def implicit_targets(what: str, cwd: str | None, env: dict[str, str]) -> str | N
     targets = [remote_url_target(u) for u in urls]
     github = [t for t in targets if isinstance(t, tuple)]
     for owner, repo in github:
-        if not under_org(owner):
+        if not permitted(owner, repo):
             return (
                 f"Refused: {what} names no repository, and this checkout has a remote at "
                 f"{owner}/{repo}, outside {ORG}/, which gh may choose. Name the repository with "
@@ -477,7 +512,7 @@ def check_named(what: str, specs: list[str]) -> str | None:
                 f"Refused: {what} targets {spec.replace(UNKNOWN, '…')!r}, not a github.com "
                 f"repository under {ORG}/ that the guard can read. {INSTEAD}"
             )
-        if not under_org(slug[0]):
+        if not permitted(*slug):
             return refuse_owner(what, *slug)
     return None
 
@@ -664,11 +699,11 @@ def check_gh_api(
         if owner == "{owner}" or repo == "{repo}":
             if env.get("GH_REPO"):
                 slug = slug_of(env["GH_REPO"])
-                if slug is None or not under_org(slug[0]):
+                if slug is None or not permitted(*slug):
                     return refuse_owner(what, *(slug or (env["GH_REPO"], "")))
                 return None
             return implicit_targets(what, cwd, env)
-        return None if under_org(owner) else refuse_owner(what, owner, repo)
+        return None if permitted(owner, repo) else refuse_owner(what, owner, repo)
     m = re.match(r"^orgs/([^/]+)", path)
     if m and under_org(m.group(1)):
         return None
@@ -806,7 +841,7 @@ def check_config_entry(what: str, key: str, value: str | None) -> str | None:
     m = REMOTE_URL_KEY.match(key)
     if m and value is not None:
         target = remote_url_target(value)
-        if target == "local" or (isinstance(target, tuple) and under_org(target[0])):
+        if target == "local" or (isinstance(target, tuple) and permitted(*target)):
             return None
         return (
             f"Refused: {what} points the remote `{m.group('name')}` at {value}, which is not "
@@ -998,7 +1033,7 @@ def check_remote(
             continue
         if target is None:
             return f"Refused: {what} goes to {url}, which is not under github.com/{ORG}/. {INSTEAD}"
-        if not under_org(target[0]):
+        if not permitted(*target):
             return refuse_owner(what, *target)
     return None
 
