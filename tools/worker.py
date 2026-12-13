@@ -198,16 +198,26 @@ TOKENS = (
 # saying what to do instead.
 
 
-def guard_env(env: dict[str, str]) -> dict[str, str]:
+def guard_env(env: dict[str, str], repo: Repo | None = None) -> dict[str, str]:
     """`env` with the upstream guard's wrappers first on PATH (once), and the variable the
-    profile block reads to put them first again in a login shell."""
+    profile block reads to put them first again in a login shell. With `repo` (the item's own
+    repository) outside ikigai-rs, that one repository is allowed for this run
+    (`upstream_guard.ALLOW_ENV`): only an explicit `[repos.<name>]` stanza can name one, since
+    derived admission takes repositories under ikigai-rs alone. Any allowance `env` carried in is
+    dropped first, so a run never inherits another item's."""
     path = [p for p in (env.get("PATH") or os.defpath).split(os.pathsep) if p]
     bin_ = str(upstream_guard.GUARD_BIN)
-    return {
-        **env,
-        "PATH": os.pathsep.join([bin_, *(p for p in path if p != bin_)]),
-        upstream_guard.GUARD_ENV: bin_,
-    }
+    out = {k: v for k, v in env.items() if k != upstream_guard.ALLOW_ENV}
+    out.update(
+        {
+            "PATH": os.pathsep.join([bin_, *(p for p in path if p != bin_)]),
+            upstream_guard.GUARD_ENV: bin_,
+        }
+    )
+    if repo is not None and GITHUB_SLUG.match(repo.github):
+        if not upstream_guard.under_org(repo.github.split("/")[0]):
+            out[upstream_guard.ALLOW_ENV] = repo.github
+    return out
 
 
 def prepare_upstream_guard(env: dict[str, str] | None = None) -> str | None:
@@ -2530,7 +2540,10 @@ class Worker:
                     # One cargo target directory per worktree, whatever this account's environment
                     # or cargo configuration says: loops on one machine never share a build.
                     # The upstream guard's wrappers first on PATH (guard_env, above).
-                    env=guard_env({**os.environ, "CARGO_TARGET_DIR": str(ws.path / "target")}),
+                    # The item's own repository, if outside ikigai-rs, is the one it may post to.
+                    env=guard_env(
+                        {**os.environ, "CARGO_TARGET_DIR": str(ws.path / "target")}, repo
+                    ),
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE if seen else out,
                     stderr=subprocess.STDOUT,

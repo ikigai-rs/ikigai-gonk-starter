@@ -391,6 +391,64 @@ class GitPush(Checkout):
             self.assertIsNone(g.check_git(args, self.env, str(self.repo)), args)
 
 
+class NamedRepository(Checkout):
+    """One repository outside ikigai-rs is allowed per run: the item's own, from an explicit
+    `[repos.<name>]` stanza (ledger item 4668: bsletten/resmud's work could not be pushed)."""
+
+    def setUp(self):
+        super().setUp()
+        git(self.repo, "remote", "set-url", "origin", "git@github.com:bsletten/resmud.git")
+        self.addCleanup(os.environ.pop, g.ALLOW_ENV, None)
+
+    def allow(self, slug: str) -> None:
+        os.environ[g.ALLOW_ENV] = slug
+
+    def test_without_the_allowance_it_is_refused(self):
+        os.environ.pop(g.ALLOW_ENV, None)
+        self.assertIn("bsletten/resmud", self.push("origin", "HEAD"))
+        self.assertIsNotNone(self.gh("pr", "create", "--title", "t", "--body", "b"))
+
+    def test_the_named_repository_takes_pushes_pull_requests_and_comments(self):
+        self.allow("bsletten/resmud")
+        for args in [[], ["origin", "HEAD"], ["-u", "origin", "worker/x"]]:
+            self.assertIsNone(self.push(*args), args)
+        self.assertIsNone(self.push("https://github.com/bsletten/resmud.git", "HEAD"))
+        self.assertIsNone(self.push("git@github.com:BSletten/Resmud", "HEAD"))
+        self.assertIsNone(self.gh("pr", "create", "--title", "t", "--body", "b"))
+        self.assertIsNone(self.gh("pr", "comment", "7", "--repo", "bsletten/resmud", "-b", "x"))
+        self.assertIsNone(self.gh("api", "-X", "POST", "repos/bsletten/resmud/issues/7/comments"))
+        self.assertIsNone(
+            self.gh("pr", "create", "-t", "t", "-b", "b", env={"GH_REPO": "bsletten/resmud"})
+        )
+
+    def test_only_that_repository_never_its_owner_or_a_sibling(self):
+        self.allow("bsletten/resmud")
+        self.assertIn("bsletten/other", self.push("git@github.com:bsletten/other.git", "HEAD"))
+        self.assertIsNotNone(self.push("git@github.com:oxigraph/oxigraph.git", "HEAD"))
+        self.assertIsNotNone(self.push("git@github.com:bsletten/resmud-evil.git", "HEAD"))
+        self.assertIsNotNone(self.gh("issue", "create", "--repo", "bsletten/other", "-t", "t"))
+        self.assertIsNotNone(self.gh("api", "-X", "POST", "orgs/bsletten/repos"))
+        self.assertIsNotNone(self.gh("repo", "create", "bsletten/new", "--private"))
+
+    def test_a_second_remote_outside_still_refuses_an_unnamed_gh_call(self):
+        self.allow("bsletten/resmud")
+        git(self.repo, "remote", "add", "upstream", "git@github.com:oxigraph/oxigraph.git")
+        why = self.gh("pr", "create", "--title", "t", "--body", "b")
+        self.assertIn("oxigraph/oxigraph", why)
+
+    def test_a_malformed_allowance_allows_nothing(self):
+        for raw in ["", "*", "bsletten", "bsletten/*", "a/b/c", "bsletten/resmud extra"]:
+            self.allow(raw)
+            self.assertIsNotNone(self.push("origin", "HEAD"), raw)
+
+    def test_a_command_line_prefix_does_not_widen_it(self):
+        os.environ.pop(g.ALLOW_ENV, None)
+        why = g.check_git(
+            ["push", "origin", "HEAD"], {**self.env, g.ALLOW_ENV: "bsletten/resmud"}, str(self.repo)
+        )
+        self.assertIsNotNone(why)
+
+
 class ShellText(Checkout):
     def shell(self, text: str) -> str | None:
         return g.check_shell(text, self.env, str(self.repo))
@@ -915,6 +973,19 @@ class Wiring(unittest.TestCase):
         self.assertEqual(env["PATH"].split(os.pathsep), [str(BIN), "/usr/bin"])
         self.assertEqual(env["X"], "1")
         self.assertEqual(env[g.GUARD_ENV], str(BIN))
+
+    def test_guard_env_allows_only_an_item_repository_outside_the_org(self):
+        resmud = worker.Repo("resmud", "git@github.com:bsletten/resmud.git", "bsletten/resmud")
+        store = worker.Repo(
+            "ikigai-store", "https://github.com/ikigai-rs/ikigai-store", "ikigai-rs/ikigai-store"
+        )
+        env = worker.guard_env({"PATH": "/usr/bin"}, resmud)
+        self.assertEqual(env[g.ALLOW_ENV], "bsletten/resmud")
+        self.assertNotIn(g.ALLOW_ENV, worker.guard_env({"PATH": "/usr/bin"}, store))
+        self.assertNotIn(g.ALLOW_ENV, worker.guard_env({"PATH": "/usr/bin"}))
+        # A run never inherits another item's allowance.
+        inherited = {"PATH": "/usr/bin", g.ALLOW_ENV: "bsletten/resmud"}
+        self.assertNotIn(g.ALLOW_ENV, worker.guard_env(inherited, store))
 
     def test_claude_gets_the_hook(self):
         argv = worker.with_guard("claude", ["claude", "-p", "brief"])

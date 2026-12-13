@@ -1559,6 +1559,21 @@ What is refused:
   rewrite. The push URL read is the remote's `pushurl` when it has one. A push to a local path
   or `file://` URL goes through.
 
+**The item's own repository, when it is outside ikigai-rs.** A repository you admit with an
+explicit `[repos.<name>]` stanza (`github = "owner/name"`) can live elsewhere: bsletten/resmud
+does, and three runs on it did the work and could not push it (ledger item 4668). So for a run
+on an item whose repository is such a stanza, the worker puts that one slug in the agent's
+`IKIGAI_UPSTREAM_GUARD_REPO`, and the guard treats that repository as one under ikigai-rs: a
+push, a pull request, a comment, an API write under `repos/owner/name/`. Nothing else widens:
+
+- only that repository, never its owner (`gh repo create owner/new`, `orgs/owner/...`) or a
+  sibling (`owner/other`), and only during that item's run; a run on an ikigai-rs repository
+  gets no allowance, and none is inherited from the worker's own environment;
+- derived admission (`[repos_from]`) admits ikigai-rs repositories alone, so only a stanza you
+  wrote can name one;
+- the guard reads the allowance from its own environment, never from a `VAR=value` prefix on
+  the command it checks; a malformed value (`*`, an owner alone, extra words) allows nothing.
+
 Each refusal is recorded as a firing of its harness control (`profiles/harness/workers.ttl`):
 `worker-upstream-gh`, `worker-upstream-gh-token`, `worker-upstream-git-push`,
 `worker-upstream-unreadable`, and `worker-upstream-login-shells` for the start check.
