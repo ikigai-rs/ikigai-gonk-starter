@@ -1960,12 +1960,18 @@ def brief_comments(item: dict, routers: list[str] | None = None) -> str:
         entries.append((at, trusted, comment, text if trusted else cut_comment(text)))
     chosen: list[tuple[int, bool, dict, str]] = []
     total, truncated = 0, False
-    # The dispatcher's notes since its newest dispatch are always carried, whole; then the rest,
-    # newest first, while they fit.
-    current = [e for e in entries if e[1] and e[0] >= newest_dispatch]
+    # Carry the trusted comment immediately before the newest dispatch as well: a
+    # reject --redispatch writes its reject there, even when both notes exceed the budget.
+    # Then carry older comments, newest first, while they fit.
+    current = [
+        e
+        for e in entries
+        if e[1]
+        and (e[0] >= newest_dispatch or (newest_dispatch >= 0 and e[0] == newest_dispatch - 1))
+    ]
     chosen.extend(current)
     total = sum(len(e[3]) for e in current)
-    rest = [e for e in entries if not (e[1] and e[0] >= newest_dispatch)]
+    rest = [e for e in entries if e not in current]
     for entry in reversed(rest):
         text = entry[3]
         if total + len(text) > MAX_BRIEF_COMMENTS or len(chosen) >= MAX_COMMENTS_IN_BRIEF:
