@@ -8,6 +8,12 @@ needs to run to get it.
 
 Additive: nothing that worked before changes.
 
+- **Keep reject notes with their redispatch** (ledger item 4805). A worker running this
+  version carries the trusted comment immediately before the newest dispatch whole, including
+  a maximum-length reject note alongside a custom dispatch note. Update and restart workers:
+  a new dispatcher paired with an older worker can still lose long notes; keep reject notes to
+  7,800 characters with that mixed pair.
+
 - **Separate repository reach from tool selection** (ledger item 4917). Harness vocabulary
   0.6.1 adds `harness:rootShape` for a pack or member’s repository reach;
   `harness:appliesTo` remains the tool name for hook rules and controls. Consumers using
