@@ -189,6 +189,28 @@ class TheLoop(unittest.TestCase):
         )
         self.assertEqual(self.deliverables_of(body), "Deliverables: 2 skipped, 1 partial of 4")
 
+    def test_deliverables_table_without_outer_pipes(self):
+        body = (
+            "## Deliverables\nDeliverable | Result | Evidence\n"
+            "--- | --- | ---\nOne | Partial | tests\n"
+        )
+        self.assertEqual(worker.deliverables_line(body), "Deliverables: 1 partial of 1")
+
+    def test_table_detection_and_cell_splitting(self):
+        body = (
+            "## Deliverables\nProse | with a pipe\nNot a delimiter\n\n"
+            "Deliverable | Result | Evidence\n--- | --- | ---\n"
+            "One \\| two | Partial | `a|b`\n"
+            "> another block | Skipped | ignored\n"
+        )
+        self.assertEqual(worker.deliverables_rows(body), [[r"One \| two", "Partial", "`a", "b`"]])
+        self.assertEqual(worker.deliverables_line(body), "Deliverables: 1 partial of 1")
+        self.assertEqual(worker.deliverables_rows("## Deliverables\nprose | pipe\nmore prose"), [])
+
+    def test_table_accepts_a_short_row_without_a_pipe(self):
+        body = "## Deliverables\nDeliverable | Result\n--- | ---\nOne\n\n"
+        self.assertEqual(worker.deliverables_rows(body), [["One"]])
+
     def test_a_heading_with_trailing_text_is_read(self):
         # The dispatcher's review: one heading rule, gonk.py's `Deliverables\b`.
         for heading in ("## Deliverables (item 1)", "## Deliverables: rework"):
@@ -200,7 +222,7 @@ class TheLoop(unittest.TestCase):
     def test_only_the_first_table_under_the_heading_is_read(self):
         table = "| Deliverable | Result | Evidence |\n|---|---|---|\n| 1. One | Done | ok |\n"
         second = "| Check | Result | Evidence |\n|---|---|---|\n| Screen reader | Blocked | x |\n"
-        for between in ("Some prose.\n", "### Checks\n", "\n"):
+        for between in ("> A quotation.\n", "### Checks\n", "\n"):
             body = f"## Deliverables\n\n{table}{between}{second}"
             self.assertEqual(
                 worker.deliverables_line(body), "Deliverables: 1 row, Done or Not applicable"

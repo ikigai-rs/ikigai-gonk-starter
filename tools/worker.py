@@ -1313,18 +1313,41 @@ GREEN = {"success", "skipped", "neutral"}
 DELIVERABLES_HEADING = gonk.DELIVERABLES_HEADING
 NEXT_HEADING = re.compile(r"^\s{0,3}#{1,2}\s")
 FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
-TABLE_RULE = re.compile(r"^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?$")
-CELL_SPLIT = re.compile(r"(?<!\\)\|")
+TABLE_DELIMITER = re.compile(r"^:?-+:?$")
+TABLE_BLOCK = re.compile(
+    r"^(?: {4}|\t| {0,3}(?:#{1,6}(?:\s|$)|>|[-+*]\s|\d{1,9}[.)]\s|"
+    r"`{3,}|~{3,}|<(?:[A-Za-z!/]|\?)|(?:[-*_]\s*){3,}$))"
+)
+
+
+def table_cells(line: str) -> list[str]:
+    """Split on unescaped pipes, including pipes in code spans, as GFM does."""
+    text = line.strip()
+    cells: list[str] = []
+    start = 0
+    backslashes = 0
+    for i, char in enumerate(text):
+        if char == "|" and backslashes % 2 == 0:
+            cells.append(text[start:i].strip())
+            start = i + 1
+        backslashes = backslashes + 1 if char == "\\" else 0
+    cells.append(text[start:].strip())
+    if text.startswith("|"):
+        cells.pop(0)
+    if text.endswith("|") and backslashes == 0:
+        # A final pipe is a boundary only when it was not escaped.
+        preceding = len(text[:-1]) - len(text[:-1].rstrip("\\"))
+        if preceding % 2 == 0:
+            cells.pop()
+    return cells
 
 
 def deliverables_rows(description: str) -> list[list[str]]:
-    """The cells of each row of the FIRST table under the `## Deliverables` heading, its header
-    and rule left out. Lines inside ``` or ~~~ fences are skipped, so a fenced example is
-    neither the heading nor the table, and the table ends at its first line that is not a
-    table line, so a second table in the section (an Accessibility table, say) is not read."""
+    """Read the first GFM table under Deliverables, ignoring fenced examples."""
     rows: list[list[str]] = []
     fence = ""
     inside = in_table = False
+    candidate: list[str] | None = None
     for line in (description or "").splitlines():
         opened = FENCE.match(line)
         if fence:
@@ -1334,6 +1357,7 @@ def deliverables_rows(description: str) -> list[list[str]]:
         if opened:
             if in_table:
                 break
+            candidate = None
             fence = opened.group(1)
             continue
         text = line.strip()
@@ -1341,17 +1365,22 @@ def deliverables_rows(description: str) -> list[list[str]]:
             inside = bool(DELIVERABLES_HEADING.match(line))
             continue
         if in_table:
-            if not text.startswith("|"):
+            if not text or TABLE_BLOCK.match(line):
                 break
-        elif text.startswith("|"):
-            in_table = True
-        elif NEXT_HEADING.match(line):
-            break
-        else:
+            rows.append(table_cells(line))
             continue
-        if not TABLE_RULE.match(text):
-            rows.append([c.strip() for c in CELL_SPLIT.split(text.strip("|"))])
-    return rows[1:]  # the header row
+        if NEXT_HEADING.match(line):
+            break
+        cells = table_cells(line)
+        if (
+            candidate is not None
+            and len(cells) == len(candidate)
+            and all(TABLE_DELIMITER.fullmatch(cell) for cell in cells)
+        ):
+            in_table = True
+            continue
+        candidate = cells if len(cells) >= 2 and not TABLE_BLOCK.match(line) else None
+    return rows
 
 
 def deliverables_line(description: str) -> str:
@@ -1837,7 +1866,8 @@ its rules hold beside these.
    key its presenter holds, and what limits it (lifetime, single use, hashed at rest, the
    transport it is accepted on). A holder-bound credential is said in one line.
    Every pull request description has a `## Deliverables` section: a table
-   `Deliverable | Result | Evidence`, one row per numbered step, deliverable or test the item
+   `| Deliverable | Result | Evidence |` with leading and trailing pipes.
+   Include one row per numbered step, deliverable or test the item
    (and, for a rework, the rework note) asks for, in the item's order. Result is Done,
    Partial, Skipped or Not applicable; Evidence is a file and line, a test name, a command
    and its output, or the reason. Skipped and Partial rows say why. Never drop a row because
