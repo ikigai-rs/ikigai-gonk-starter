@@ -8,6 +8,11 @@ needs to run to get it.
 
 Additive: nothing that worked before changes.
 
+- **Read Deliverables tables without outer pipes** (ledger item 5231). The worker
+  recognizes a header followed by a delimiter row, including escaped pipes, and still
+  skips fenced examples and reads only the first table. The brief shows the preferred
+  leading and trailing pipes.
+
 - **Separate repository reach from tool selection** (ledger item 4917). Harness vocabulary
   0.6.1 adds `harness:rootShape` for a pack or member’s repository reach;
   `harness:appliesTo` remains the tool name for hook rules and controls. Consumers using
