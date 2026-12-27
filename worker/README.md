@@ -1654,8 +1654,8 @@ long the wait was. A run has a fresh `budget`, never more than what is left of
 
 The record is written before the question is posted, marked "asking", and completed with the
 question's IRI after; a loop stopped between the two settles it from the item at its next
-poll: a waiting question at the claim's epoch and holder completes it, and none hands the item
-back saying the question never reached it. A renewal that fails for any reason but a Conflict
+poll: its question at the claim's epoch and holder completes it, and none hands the item back
+saying the question never reached it. A renewal that fails for any reason but a Conflict
 keeps the record for the next poll; a Conflict (the claim is no longer this worker's) drops it.
 An answered item whose repository is busy on this machine waits, and the loop goes on to other
 parked items and ordinary work.

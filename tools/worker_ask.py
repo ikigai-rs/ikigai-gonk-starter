@@ -83,9 +83,12 @@ class ParkStore:
         out = []
         for path in sorted(self.dir.glob(f"{ledger}-*.json")):
             try:
-                out.append(Parked(**json.loads(path.read_text(encoding="utf-8"))))
-            except (ValueError, TypeError):
+                rec = Parked(**json.loads(path.read_text(encoding="utf-8")))
+            except (ValueError, TypeError) as e:
+                print(f"parked record {path} cannot be read and is left alone: {e}", flush=True)
                 continue
+            if rec.ledger == ledger:  # `acme-*` also matches the files of a ledger `acme-web`
+                out.append(rec)
         return out
 
     def get(self, ledger: str, number: int) -> Parked | None:
@@ -127,11 +130,12 @@ def question_entries(item: dict) -> dict[str, dict]:
     }
 
 
-def waiting_question(item: dict, epoch: int | None, holder: str) -> str | None:
-    """The IRI of a question waiting on the item at this claim's epoch and holder, if any: how a
-    record left "asking" by a stop after the post is completed."""
+def claims_question(item: dict, epoch: int | None, holder: str, known: list[str]) -> str | None:
+    """The IRI of the question asked on the item at this claim's epoch and holder that is not in
+    `known`, if any: how a record left "asking" by a stop after the post is completed. Whatever
+    its state: a person may have answered it before the loop came back."""
     for iri, q in question_entries(item).items():
-        if q.get("state") != WAITING or q.get("holder") != holder:
+        if iri in known or q.get("holder") != holder:
             continue
         if epoch is None or q.get("epoch") is None or q.get("epoch") == epoch:
             return iri

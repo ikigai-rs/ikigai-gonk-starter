@@ -254,6 +254,34 @@ class Asking(unittest.TestCase):
         self.assertEqual(outcome.code, worker.HANDED_BACK, outcome.summary)
         self.assertIn("Which scope: A or B?", self.rig.prompt(self.n))
 
+    def test_an_answer_given_before_the_loop_came_back_is_not_lost(self):
+        self.stop_at(after_post=True)
+        self.ledger.answer_question(self.n, "Scope A only.")
+        self.worker().run_once()  # completes the record
+        outcome = self.worker().run_once()
+        self.assertEqual((outcome.number, outcome.code), (self.n, worker.HANDED_BACK))
+        self.assertIn("Scope A only.", self.rig.prompt(self.n))
+
+    def test_a_resumed_item_handed_back_unfinished_is_not_taken_again(self):
+        self.park()
+        w = self.worker()
+        [rec] = w.parked.all("acme")
+        rec.used = w.wc.claim_budget
+        w.parked.save(rec)
+        self.ledger.answer_question(self.n, "Scope A only.")
+        outcome = self.worker().run_once()
+        self.assertEqual((outcome.number, outcome.code), (self.n, worker.NOT_HANDED_BACK))
+        self.assertIsNone(self.ledger.items[self.n]["claim"])
+        self.assertEqual(self.worker().run_once().code, worker.NOTHING)
+
+    def test_a_ledger_reads_only_its_own_records(self):
+        self.park()
+        store = self.rig.worker(self.ledger).parked
+        [rec] = store.all("acme")
+        rec.ledger = "acme-web"
+        store.save(rec)
+        self.assertEqual([r.ledger for r in store.all("acme")], ["acme"])
+
     def test_a_stop_before_the_post_hands_back_saying_so(self):
         self.stop_at(after_post=False)
         outcome = self.worker().run_once()

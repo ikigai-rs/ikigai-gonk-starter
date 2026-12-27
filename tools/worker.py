@@ -2490,6 +2490,9 @@ class Worker:
             return Outcome(NOTHING, low)
         resumed = self.resume_parked()
         if resumed is not None:
+            if resumed.code != PARKED and resumed.number is not None:
+                # As for any item worked: never taken again by this worker after its hand-back.
+                self.attempts.record(self.cfg.ledger, resumed.number, outcome_word(resumed))
             return resumed
         take, skip, err = self.candidates()
         if err:
@@ -2700,7 +2703,8 @@ class Worker:
             self.ledger.comment(number, note)
             return Outcome(NOT_HANDED_BACK, note)
         used = (rec.used if rec else 0.0) + wall_ms / 1000
-        if ended == "agent" and ws.question.is_file() and ws.question.read_text().strip():
+        asked = ws.question.is_file() and ws.question.read_text(encoding="utf-8").strip()
+        if ended == "agent" and asked:
             return self.ask(item, repo, ws, beat, session, took, used, rec)
 
         prs, pr_err = gh.pull_requests(ws.branch)
@@ -2935,7 +2939,7 @@ class Worker:
         iri = worker_ask.question_iri(posted.out)
         if iri is None:
             found, _ = self.ledger.item(number)
-            iri = worker_ask.waiting_question(found or {}, epoch, holder)
+            iri = worker_ask.claims_question(found or {}, epoch, holder, record.questions)
         if iri is None:
             return give_back(f"the ledger named no question in its answer ({posted.out.strip()})")
         beat.stop()  # the lease is left as it is while a person decides
@@ -2963,11 +2967,12 @@ class Worker:
 
     def settle_asking(self, rec, item: dict) -> Outcome | None:
         """A record left "asking" by a stop between its save and the post being recorded: a
-        waiting question at this claim's epoch and holder completes it; none means the post
-        never landed, and the item is handed back saying so."""
+        question at this claim's epoch and holder that the record does not name completes it,
+        answered since or not; none means the post never landed, and the item is handed back
+        saying so."""
         display = f"{self.cfg.ledger}#{rec.number}"
-        iri = worker_ask.waiting_question(item, rec.epoch, self.cfg.holder)
-        if iri is not None and iri not in rec.questions:
+        iri = worker_ask.claims_question(item, rec.epoch, self.cfg.holder, rec.questions)
+        if iri is not None:
             self.complete_park(rec, iri)
             log(f"parked {display}: completed after a stop, with the question {iri}")
             return None
@@ -3508,10 +3513,10 @@ def merge_line(pr: PullRequest, exited: datetime) -> str:
     )
 
 
-def outcome_word(outcome: Outcome, beat: Heartbeat) -> str:
+def outcome_word(outcome: Outcome, beat: Heartbeat | None = None) -> str:
     if outcome.code == HANDED_BACK:
         return "handed back with evidence"
-    if beat.lost.is_set():
+    if beat is not None and beat.lost.is_set():
         return "claim lost"
     return outcome.summary.split(":")[0][:120]
 
