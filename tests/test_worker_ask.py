@@ -10,9 +10,10 @@ import io
 import json
 import unittest
 
-import worker_ask
 from support import ROOT
 from worker_support import DISPATCHER, FAKES, FakeLedger, Rig, git, worker
+
+worker_ask = worker.worker_ask
 
 FIXTURES = ROOT / "tests" / "fixtures" / "sessions"
 SESSION = "0b5e1c2d-3f40-4a5b-8c6d-7e8f9a0b1c2d"  # the session in claude-result.json
@@ -148,16 +149,15 @@ class Asking(unittest.TestCase):
     def test_a_withdrawn_or_ended_question_is_dropped(self):
         for state in ("withdrawn", "ended"):
             with self.subTest(state=state):
+                if state == "ended":  # a fresh item: the first one is done with
+                    self.ledger.items[self.n]["status"] = "closed"
+                    self.ledger.items[self.n]["claim"] = None
+                    self.n = self.ledger.file("Fix the gadget", ["worker:w1", "repo:lib"])
                 self.park()
                 self.ledger.end_question(self.n, state)
                 outcome = self.worker().run_once()
                 self.assertNotEqual(outcome.number, self.n)
                 self.assertEqual(self.rig.worker(self.ledger).parked.all("acme"), [])
-                self.ledger.items[self.n]["claim"] = None
-                item = self.ledger.items[self.n]
-                item["comments"] = [c for c in item["comments"] if c.get("kind") != "question"]
-                self.ledger.items[self.n]["status"] = "open"
-                worker.Attempts(self.rig.worker(self.ledger).wc.loop_dir).forget("acme", self.n)
 
     def test_asking_off_hands_back_saying_why(self):
         outcome = self.worker(asks=False).run_once()

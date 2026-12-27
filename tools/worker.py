@@ -2665,7 +2665,11 @@ class Worker:
             reader = worker_session.Reader(proc.stdout, out, seen) if seen else None
             if reader:
                 reader.start()
-            ended, code = self.watch(proc, started, beat, budget)
+            ended, code = (
+                self.watch(proc, started, beat, budget)
+                if rec is not None
+                else self.watch(proc, started, beat)
+            )
             if reader:
                 # The agent's process group is gone, so its output ends; a descendant that
                 # left the group and holds the pipe open is not waited for.
