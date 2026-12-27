@@ -131,6 +131,7 @@ import gonk  # noqa: E402  (beside this file; the path above makes it importable
 import review_findings  # noqa: E402
 import trail  # noqa: E402
 import upstream_guard  # noqa: E402
+import worker_ask  # noqa: E402
 import worker_onboard  # noqa: E402
 import worker_session  # noqa: E402
 import worker_usage  # noqa: E402
@@ -316,6 +317,8 @@ class WorkerConfig:
     pool: list[str] = field(default_factory=list)  # the shared labels it also reads: default_pool
     harness: str | None = None  # claude or codex: whose session summary the hand-back carries
     trail_text: bool = False  # [trail] text: the operator's opt-in to tool-call text (trail.py)
+    asks: bool = False  # the operator's opt-in to questions (worker_ask.py): off by default
+    claim_budget: int = 0  # the total agent time one claim may spend over its runs
 
     def __post_init__(self) -> None:
         self.loop_dir = self.loop_dir or self.state_dir
@@ -657,6 +660,10 @@ def load_worker(cfg: gonk.Config, path: Path | None = None) -> WorkerConfig:
         disk=load_disk(t.get("disk", {}), where),
         harness=worker_session.harness_of(command, harness),
         trail_text=load_trail(t.get("trail", {}), where),
+        asks=bool(t.get("asks", False)),
+        claim_budget=seconds(str(t["claim_budget"]), "claim_budget")
+        if "claim_budget" in t
+        else 4 * seconds(str(t.get("budget", "45m")), "budget"),
     )
 
 
@@ -1212,6 +1219,7 @@ class Workspace:
     prompt: Path
     report: Path
     holder: Path  # who made it, so a reclaim can tell a claim that moved from one that did not
+    question: Path | None = None  # where the agent writes a question for a person
 
 
 def resolve_commit(source: Path, name: str) -> str | None:
@@ -1230,7 +1238,14 @@ def resolve_commit(source: Path, name: str) -> str | None:
     return found
 
 
-def make_workspace(root: Path, repo: Repo, number: int, start: str | None = None) -> Workspace:
+def make_workspace(
+    root: Path,
+    repo: Repo,
+    number: int,
+    start: str | None = None,
+    branch: str | None = None,
+    at: Path | None = None,
+) -> Workspace:
     """A fresh worktree of `origin/<base>`, or of the commit `start` names (a review job's head),
     at `<root>/<repo>/item-<N>`, from one clone per repository (`.source`, fetched before each
     item). A directory left by an earlier run is never reused or removed: the next free
@@ -1257,13 +1272,31 @@ def make_workspace(root: Path, repo: Repo, number: int, start: str | None = None
     while (home / name).exists():
         k += 1
         name = f"item-{number}.{k}"
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
-    branch = f"worker/{name}-{stamp}"  # the directory's name: two runs in one second differ
+    if branch is not None and at is not None and at.parent == home:
+        if at.exists():
+            # Left by a loop stopped while parking: its work was pushed before the record was
+            # written, so the worktree is removed and the branch checked out again from there.
+            git("worktree", "remove", "--force", str(at), cwd=source)
+        if not at.exists():
+            name = at.name  # a parked item comes back where it ran: its session knows that path
     path = home / name
-    must(
-        git("worktree", "add", "--quiet", "-b", branch, str(path), commit, cwd=source),
-        "git worktree add",
-    )
+    if branch is not None:
+        # A parked item's pushed branch, checked out again under its own name.
+        found = resolve_commit(source, branch)
+        if found is None:
+            raise StepFailed(f"its branch {branch} is not on {repo.remote}")
+        git("worktree", "prune", cwd=source)
+        must(
+            git("worktree", "add", "--quiet", "-B", branch, str(path), found, cwd=source),
+            "git worktree add",
+        )
+    else:
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
+        branch = f"worker/{name}-{stamp}"  # the directory's name: two runs in one second differ
+        must(
+            git("worktree", "add", "--quiet", "-b", branch, str(path), commit, cwd=source),
+            "git worktree add",
+        )
     return Workspace(
         path=path,
         source=source,
@@ -1272,6 +1305,7 @@ def make_workspace(root: Path, repo: Repo, number: int, start: str | None = None
         prompt=home / f"{name}.prompt.md",
         report=home / f"{name}.report",
         holder=home / f"{name}.holder",
+        question=home / f"{name}.question",
     )
 
 
@@ -1287,7 +1321,9 @@ def remove_worktree(tree: Path, branch: str, source: Path) -> None:
 
 def remove_workspace(ws: Workspace) -> None:
     remove_worktree(ws.path, ws.branch, ws.source)
-    for leftover in (ws.prompt, ws.report, ws.holder):
+    for leftover in (ws.prompt, ws.report, ws.holder, ws.question):
+        if leftover is None:
+            continue
         leftover.unlink(missing_ok=True)
 
 
@@ -2037,6 +2073,8 @@ def brief(
     budget: int,
     routers: list[str] | None = None,
     job: ReviewJob | None = None,
+    asks: bool = False,
+    note: str = "",
 ) -> str:
     values = {
         "{display}": str(item.get("display") or f"#{item.get('number')}"),
@@ -2047,8 +2085,14 @@ def brief(
         "{head}": job.head if job else "",
         "{budget}": spoken(budget),
         "{ledger}": ledger,
+        "{question_file}": str(ws.question or ""),
     }
     text = REVIEW_PREAMBLE if job else PREAMBLE
+    if job is None and (asks or note):
+        # The rule on asking, then the dispatcher's answer, between the fixed rules and the task.
+        head, sep, tail = text.rpartition("\nThe item, ")
+        extra = (worker_ask.ASK_RULE if asks else "") + (f"\n{note}" if note else "")
+        text = f"{head}\n{extra}{sep}{tail}"
     for token, value in values.items():
         text = text.replace(token, value)
     title = (item.get("title") or "").strip()
@@ -2086,6 +2130,9 @@ def stop_process(proc: subprocess.Popen, grace: int) -> None:
 
 # Exit codes of `run --once`, and the outcome of one item.
 HANDED_BACK, ERROR, CONFIG, NOTHING, NOT_HANDED_BACK = 0, 1, 2, 3, 4
+# 5: the agent asked a person a question; the item is parked with its claim kept, the slot is
+# free, and the loop resumes it when the question is answered.
+PARKED = 5
 
 
 @dataclass
@@ -2144,6 +2191,8 @@ class Worker:
         self.quiet = 0
         self.ranking_seen: str | None = None
         self.ranking_changed = False
+        self.parked = worker_ask.ParkStore(wc.loop_dir)
+        self.claude_projects = Path(home or Path.home()) / ".claude" / "projects"
 
     # ----------------------------------------------------------------- choosing
 
@@ -2217,6 +2266,11 @@ class Worker:
 
     def skip_reason(self, item: dict, now: datetime, busy: dict) -> tuple[str, str] | None:
         """(the harness sensor that skips it, why), or None when the item is takeable."""
+        if worker_ask.awaits_person(item):
+            holder = (item.get("claim") or {}).get("holder")
+            return gonk.sensor("worker-skips-claimed"), (
+                f"it is awaiting a person's answer to `{holder}`'s question"
+            )
         if item.get("claim"):
             return gonk.sensor("worker-skips-claimed"), (
                 f"claimed by `{item['claim'].get('holder')}`"
@@ -2434,6 +2488,12 @@ class Worker:
             return Outcome(NOTHING, held)
         if low:
             return Outcome(NOTHING, low)
+        resumed = self.resume_parked()
+        if resumed is not None:
+            if resumed.code != PARKED and resumed.number is not None:
+                # As for any item worked: never taken again by this worker after its hand-back.
+                self.attempts.record(self.cfg.ledger, resumed.number, outcome_word(resumed))
+            return resumed
         take, skip, err = self.candidates()
         if err:
             return Outcome(ERROR, f"gonk did not answer next: {err}")
@@ -2516,14 +2576,25 @@ class Worker:
             beat.stop()
             self.ledger.forget(number)
         outcome.number, outcome.renewals = number, beat.renewals
-        self.attempts.record(self.cfg.ledger, number, outcome_word(outcome, beat))
+        if outcome.code != PARKED:  # a parked item is still this worker's, not handed back
+            self.attempts.record(self.cfg.ledger, number, outcome_word(outcome, beat))
         log(outcome.summary)
         return outcome
 
-    def work_claimed(self, item: dict, repo: Repo, beat: Heartbeat) -> Outcome:
+    def work_claimed(
+        self, item: dict, repo: Repo, beat: Heartbeat, resume: tuple | None = None
+    ) -> Outcome:
         number, display, holder = item["number"], item.get("display"), self.cfg.holder
         job = None
-        if is_review_job(item):
+        rec, note, same_session = resume if resume else (None, "", False)
+        budget = self.wc.budget
+        if rec is not None:
+            # A fresh budget per run, and the cap per claim holds during a run too.
+            budget = max(1, min(budget, int(self.wc.claim_budget - rec.used)))
+        if rec is not None:
+            ws = make_workspace(self.root, repo, number, branch=rec.branch, at=Path(rec.path))
+            ws.holder.write_text(holder + "\n", encoding="utf-8")
+        elif is_review_job(item):
             revision = str(item.get("revision") or "")
             if not REVISION_SHAPE.match(revision):
                 raise StepFailed(f"a review job's revision is its head, and it has {revision!r}")
@@ -2535,9 +2606,20 @@ class Worker:
             ws = make_workspace(self.root, repo, number)
             ws.holder.write_text(holder + "\n", encoding="utf-8")
         ws.report.unlink(missing_ok=True)  # only what this run writes is its report
+        ws.question.unlink(missing_ok=True)  # and its question
         gh = GitHub(self.wc.gh, repo.github)
         previous = gh.previous_heads(item) if job is None else []
-        text = brief(item, self.cfg.ledger, ws, repo, self.wc.budget, self.wc.routers, job)
+        text = brief(
+            item,
+            self.cfg.ledger,
+            ws,
+            repo,
+            budget,
+            self.wc.routers,
+            job,
+            asks=self.wc.asks and job is None,
+            note=note,
+        )
         ws.prompt.write_text(text, encoding="utf-8")
         argv = agent_argv(
             self.wc.command,
@@ -2558,6 +2640,8 @@ class Worker:
         # (tools/trail.py), in this checkout's .gonk/state/worker/trail/tools.log.
         harness = self.wc.harness
         argv = worker_session.with_json_output(harness, argv)
+        if rec is not None and same_session:
+            argv = worker_ask.resume_argv(harness, argv, rec.session)
         argv = with_guard(harness, argv)
         seen = worker_session.collector(harness, self.trail_calls(harness))
         log(f"{display}: running `{argv[0]}` in {ws.path} on {ws.branch} (log {ws.log})")
@@ -2584,7 +2668,11 @@ class Worker:
             reader = worker_session.Reader(proc.stdout, out, seen) if seen else None
             if reader:
                 reader.start()
-            ended, code = self.watch(proc, started, beat)
+            ended, code = (
+                self.watch(proc, started, beat, budget)
+                if rec is not None
+                else self.watch(proc, started, beat)
+            )
             if reader:
                 # The agent's process group is gone, so its output ends; a descendant that
                 # left the group and holds the pipe open is not waited for.
@@ -2614,6 +2702,10 @@ class Worker:
             )
             self.ledger.comment(number, note)
             return Outcome(NOT_HANDED_BACK, note)
+        used = (rec.used if rec else 0.0) + wall_ms / 1000
+        asked = ws.question.is_file() and ws.question.read_text(encoding="utf-8").strip()
+        if ended == "agent" and asked:
+            return self.ask(item, repo, ws, beat, session, took, used, rec)
 
         prs, pr_err = gh.pull_requests(ws.branch)
         if not prs and ended == "agent":
@@ -2731,6 +2823,296 @@ class Worker:
             HANDED_BACK, f"handed {display} back with {evidence}; claim {state}", prs=prs
         )
 
+    # ----------------------------------------------------------------- questions
+
+    def host_offers_questions(self) -> str | None:
+        """Why this ledger host cannot take a question, or None when it can: the `comment`
+        action's Meta names `asks` and the `note` action's names `answers`. An older host may
+        accept `asks=true` and set nothing, and a parked worker would then wait forever."""
+        for action, argument in (("comment", "asks"), ("note", "answers")):
+            answer = self.ledger.ikigai.run(f"describe {self.cfg.resource(action)}")
+            if not answer.ok:
+                return f"its `{action}` action's Meta could not be read ({answer.text()})"
+            if not worker_ask.offers(answer.out, argument):
+                return f"its `{action}` action's Meta does not name `{argument}`"
+        return None
+
+    def push_unfinished(self, ws: Workspace, display: str) -> str | None:
+        """Commit what the agent left and push the branch; why not, or None."""
+        add = git("add", "--all", "--", ".", cwd=ws.path)
+        if add.returncode:
+            return f"`git add` failed: {add.stderr.strip()}"
+        if git("diff", "--cached", "--quiet", cwd=ws.path).returncode:
+            done = git(
+                "-c",
+                "user.name=gonk worker",
+                "-c",
+                "user.email=worker@ikigai-rs.invalid",
+                "commit",
+                "--quiet",
+                "--no-verify",
+                "-m",
+                f"Unfinished work on {display}, parked on a question",
+                cwd=ws.path,
+            )
+            if done.returncode:
+                return f"`git commit` failed: {done.stderr.strip() or done.stdout.strip()}"
+        done = git("push", "--quiet", "-u", "origin", f"HEAD:refs/heads/{ws.branch}", cwd=ws.path)
+        if done.returncode:
+            return f"`git push` of {ws.branch} failed: {done.stderr.strip()}"
+        return None
+
+    def ask(
+        self,
+        item: dict,
+        repo: Repo,
+        ws: Workspace,
+        beat: Heartbeat,
+        session,
+        took: str,
+        used: float,
+        rec=None,
+    ) -> Outcome:
+        """The agent wrote a question: post it, park the item and free the slot, or hand back
+        saying why it could not be asked. The record is written "asking" BEFORE the post and
+        completed with the question's IRI after, so a stop between them is settled from the
+        item (`settle_asking`), never left as a question no loop resumes."""
+        number, display, holder = item["number"], item.get("display"), self.cfg.holder
+        question = ws.question.read_text(encoding="utf-8").strip()
+        where = f"the worktree is kept at {ws.path} (branch {ws.branch}, log {ws.log})"
+
+        def give_back(why: str) -> Outcome:
+            text = cut_comment(question)
+            mark = fence(text)
+            note = "\n".join(
+                [
+                    f"gonk worker `{holder}` hands {display} back: its agent asked a question "
+                    f"after {took}, and the question was not asked: {why}. {where}.",
+                    "The question was:",
+                    f"{mark}text",
+                    text,
+                    mark,
+                    session.line,
+                ]
+            )
+            self.parked.drop(self.cfg.ledger, number)
+            self.release_if_ours(number, note)
+            return Outcome(NOT_HANDED_BACK, note.splitlines()[0])
+
+        if not self.wc.asks:
+            return give_back("asking is off on this worker (`asks = true` turns it on)")
+        why = self.host_offers_questions()
+        if why:
+            return give_back(f"the ledger host does not take questions: {why}")
+        why = self.push_unfinished(ws, display)
+        if why:
+            return give_back(why)
+        epoch = self.ledger.epochs.get(number)
+        summary = session.summary or {}
+        texts = dict((rec.extra or {}).get("texts", {})) if rec else {}
+        record = worker_ask.Parked(
+            ledger=self.cfg.ledger,
+            number=number,
+            epoch=epoch,
+            repo=repo.name,
+            branch=ws.branch,
+            path=str(ws.path),
+            questions=list(rec.questions) if rec else [],
+            asked_at=gonk.iso_now().isoformat(timespec="seconds"),
+            state=worker_ask.ASKING,
+            session=summary.get("session") or (rec.session if rec else None),
+            harness=self.wc.harness,
+            used=used,
+            runs=(rec.runs + 1) if rec else 1,
+            extra={"texts": texts, "asking": question},
+        )
+        self.parked.save(record)  # before the post: a stop after it is settled from the item
+        # The loop's own line under the agent's question: where the unfinished work is, for a
+        # dispatcher whose worker machine is gone.
+        text = (
+            f"{question}\n\n(gonk worker `{holder}`: the unfinished work is on the branch "
+            f"{ws.branch} of {repo.remote}.)"
+        )
+        posted = self.post_question(number, text)
+        if not posted.ok:
+            return give_back(f"the ledger refused it: {posted.text()}")
+        iri = worker_ask.question_iri(posted.out)
+        if iri is None:
+            found, _ = self.ledger.item(number)
+            iri = worker_ask.claims_question(found or {}, epoch, holder, record.questions)
+        if iri is None:
+            return give_back(f"the ledger named no question in its answer ({posted.out.strip()})")
+        beat.stop()  # the lease is left as it is while a person decides
+        self.complete_park(record, iri)
+        remove_workspace(ws)
+        at = f" at epoch {epoch}" if epoch is not None else ""
+        return Outcome(
+            PARKED,
+            f"parked {display}: asked {iri}; the claim is kept{at}, the branch {ws.branch} is "
+            "pushed and the slot is free until it is answered",
+        )
+
+    def post_question(self, number: int, text: str) -> gonk.Answer:
+        return self.ledger.comment(number, text, asks="true")
+
+    def complete_park(self, rec, iri: str) -> None:
+        extra = dict(rec.extra or {})
+        texts = dict(extra.get("texts", {}))
+        texts[iri] = extra.pop("asking", "")
+        extra["texts"] = texts
+        rec.extra = extra
+        rec.questions = [*rec.questions, iri]
+        rec.state = worker_ask.PARKED
+        self.parked.save(rec)
+
+    def settle_asking(self, rec, item: dict) -> Outcome | None:
+        """A record left "asking" by a stop between its save and the post being recorded: a
+        question at this claim's epoch and holder that the record does not name completes it,
+        answered since or not; none means the post never landed, and the item is handed back
+        saying so."""
+        display = f"{self.cfg.ledger}#{rec.number}"
+        iri = worker_ask.claims_question(item, rec.epoch, self.cfg.holder, rec.questions)
+        if iri is not None:
+            self.complete_park(rec, iri)
+            log(f"parked {display}: completed after a stop, with the question {iri}")
+            return None
+        self.parked.drop(rec.ledger, rec.number)
+        if rec.epoch is not None:
+            with self.ledger.guard:
+                self.ledger.epochs[rec.number] = rec.epoch
+        note = (
+            f"gonk worker `{self.cfg.holder}` hands {display} back: it stopped while asking its "
+            "agent's question, and the question never reached the item. The unfinished work is "
+            f"on the branch {rec.branch}. The question was:"
+        )
+        asked = cut_comment(str((rec.extra or {}).get("asking", "")))
+        mark = fence(asked)
+        note = "\n".join([note, f"{mark}text", asked, mark])
+        self.release_if_ours(rec.number, note)
+        self.ledger.forget(rec.number)
+        return Outcome(NOT_HANDED_BACK, note.splitlines()[0], rec.number)
+
+    def resume_parked(self) -> Outcome | None:
+        """Look at each parked item: resume one whose questions are all answered, drop one
+        whose question was withdrawn or ended or whose claim is gone, keep the rest. An item
+        whose repository is busy, or whose renewal failed short of a Conflict, waits for the
+        next poll, and the loop goes on to the next one, then to ordinary work."""
+        for rec in self.parked.all(self.cfg.ledger):
+            display = f"{self.cfg.ledger}#{rec.number}"
+            item, err = self.ledger.item(rec.number)
+            if item is None:
+                log(f"parked {display}: not read ({err}); asking again at the next poll")
+                continue
+            claim = item.get("claim") or {}
+            epoch = gonk.claim_epoch(item)
+            if claim.get("holder") != self.cfg.holder or (
+                rec.epoch is not None and epoch is not None and epoch != rec.epoch
+            ):
+                self.parked.drop(rec.ledger, rec.number)
+                log(
+                    f"parked {display}: dropped, the claim is no longer this worker's at its "
+                    f"epoch; the branch {rec.branch} is on the remote"
+                )
+                continue
+            if rec.state == worker_ask.ASKING:
+                settled = self.settle_asking(rec, item)
+                if settled is not None:
+                    return settled
+                continue
+            found, answers = worker_ask.states(item, rec.questions)
+            gone = [
+                f"{iri} was {state}" for iri, state in found.items() if state in worker_ask.DROPPED
+            ]
+            if gone:
+                self.parked.drop(rec.ledger, rec.number)
+                log(
+                    f"parked {display}: dropped and not resumed: {'; '.join(gone)}; the branch "
+                    f"{rec.branch} is on the remote"
+                )
+                continue
+            if any(state != worker_ask.ANSWERED for state in found.values()):
+                continue
+            outcome = self.resume(item, rec, answers)
+            if outcome is not None:
+                return outcome
+        return None
+
+    def resume(self, item: dict, rec, answers: list) -> Outcome | None:
+        """Resume an answered item: the repository's lock first, then the renewal, and only
+        then is the record dropped. None when it must wait for the next poll."""
+        number, display, holder = rec.number, f"{self.cfg.ledger}#{rec.number}", self.cfg.holder
+        repo, problem = self.wc.repository(rec.repo)
+        lock = RepoLock(self.wc.state_dir, repo.name) if repo is not None else None
+        if lock is not None and not lock.acquire():
+            log(
+                f"parked {display} is answered; repo:{repo.name} is busy here, so it waits for "
+                "the next poll"
+            )
+            return None
+        try:
+            if rec.epoch is not None:
+                with self.ledger.guard:
+                    self.ledger.epochs[number] = rec.epoch
+            # Renew first, as soon as the answer is seen: an answered item is an ordinary
+            # claimed item again, and may count as stalled at once.
+            renewed = self.ledger.claim(number, holder, self.wc.lease, renew=True)
+            if not renewed.ok:
+                if not renewed.conflict:
+                    self.ledger.forget(number)
+                    log(
+                        f"parked {display} is answered, but the renewal failed "
+                        f"({renewed.text()}); the record is kept, trying again at the next poll"
+                    )
+                    return None
+                self.parked.drop(rec.ledger, rec.number)
+                self.ledger.forget(number)
+                return Outcome(
+                    NOT_HANDED_BACK,
+                    f"parked {display} was answered, but the renewal was refused as a Conflict "
+                    f"({renewed.text()}); dropped, the branch {rec.branch} is on the remote",
+                    number,
+                )
+            self.parked.drop(rec.ledger, rec.number)
+            if repo is None or rec.used >= self.wc.claim_budget:
+                why = problem or (
+                    f"this claim has used {spoken(rec.used)} of its {spoken(self.wc.claim_budget)}"
+                )
+                note = (
+                    f"gonk worker `{holder}` saw the answer on {display} and hands it back "
+                    f"without resuming: {why}. The unfinished work is on {rec.branch}."
+                )
+                self.release_if_ours(number, note)
+                self.ledger.forget(number)
+                return Outcome(NOT_HANDED_BACK, note, number)
+            argv = self.wc.command
+            same = worker_ask.can_resume(rec.harness, argv) and worker_ask.claude_session_exists(
+                self.claude_projects, rec.session
+            )
+            texts = (rec.extra or {}).get("texts", {})
+            wait = spoken(worker_ask.waited(rec.asked_at))
+            note = worker_ask.dispatch_note(rec, texts, answers, wait, not same, fence)
+            how = f"session {rec.session}" if same else "a fresh session"
+            log(f"resuming {display} after {wait}: {how}, on {rec.branch}")
+            beat = Heartbeat(self.ledger, number, holder, self.wc.lease, self.wc.renew_every)
+            beat.start()
+            try:
+                outcome = self.work_claimed(item, repo, beat, resume=(rec, note, same))
+            except Exception as e:  # noqa: BLE001
+                beat.stop()
+                what = str(e) if isinstance(e, StepFailed) else f"{type(e).__name__}: {e}"
+                note = f"gonk worker `{holder}` failed resuming {display} and hands it back: {what}"
+                self.release_if_ours(number, note)
+                outcome = Outcome(ERROR, note, number)
+            finally:
+                beat.stop()
+                self.ledger.forget(number)
+            outcome.number, outcome.renewals = number, beat.renewals
+            log(outcome.summary)
+            return outcome
+        finally:
+            if lock is not None:
+                lock.release()
+
     def finish_review(
         self,
         item: dict,
@@ -2840,9 +3222,11 @@ class Worker:
             HANDED_BACK, f"handed {display} back with {len(findings)} findings; claim {state}"
         )
 
-    def watch(self, proc: subprocess.Popen, started: float, beat: Heartbeat):
+    def watch(
+        self, proc: subprocess.Popen, started: float, beat: Heartbeat, budget: int | None = None
+    ):
         """Wait for the agent, stopping it on a lost claim, an overrun or a shutdown."""
-        deadline = started + self.wc.budget
+        deadline = started + (self.wc.budget if budget is None else budget)
         while True:
             try:
                 return "agent", proc.wait(timeout=0.25)
@@ -3129,10 +3513,10 @@ def merge_line(pr: PullRequest, exited: datetime) -> str:
     )
 
 
-def outcome_word(outcome: Outcome, beat: Heartbeat) -> str:
+def outcome_word(outcome: Outcome, beat: Heartbeat | None = None) -> str:
     if outcome.code == HANDED_BACK:
         return "handed back with evidence"
-    if beat.lost.is_set():
+    if beat is not None and beat.lost.is_set():
         return "claim lost"
     return outcome.summary.split(":")[0][:120]
 
@@ -3535,7 +3919,12 @@ def parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="command", required=True)
 
     s = sub.add_parser("run", help="take items and work them: a loop, or --once")
-    s.add_argument("--once", action="store_true", help="one item, then exit (3: nothing to take)")
+    s.add_argument(
+        "--once",
+        action="store_true",
+        help="one item, then exit (3: nothing to take; 5: the agent asked a person a question, "
+        "and the item is parked with its claim kept until the answer resumes it)",
+    )
     s.add_argument("--labels", help="override the configured labels (comma-separated)")
     s.add_argument("--keep", action="store_true", help="keep each worktree after its hand-back")
     s.set_defaults(run=cmd_run)

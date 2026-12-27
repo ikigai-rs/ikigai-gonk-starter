@@ -74,6 +74,13 @@ class FakeLedger:
         self.refuse_aliases = False
         self.refuse_sessions: str | None = None  # the error a sessions sink answers, if any
         self.sessions: dict[int, list[dict]] = {}
+        # Questions (ikigai-ledger main, docs/design/question.md): `comment asks=true` and
+        # `note answers=`. `no_asks` is a host older than that, whose Meta names neither.
+        # `asks_in_prose` is a host whose Meta has the words in a summary and not as arguments
+        # (the `note` action at 0.28.1 says "answers" in its prose).
+        self.no_asks = False
+        self.asks_in_prose = False
+        self.refuse_asks = False
 
     # -- the test's own hands on it
     def file(
@@ -187,6 +194,36 @@ class FakeLedger:
         self.items[number]["comments"].append(comment)
         return iri
 
+    def questions(self, number: int) -> list[dict]:
+        return [c for c in self.items[number]["comments"] if c.get("kind") == "question"]
+
+    def answer_question(self, number: int, text: str, author: str = DISPATCHER) -> None:
+        """`note answers=<question>`: the first waiting question's answer, as ledger main
+        writes it: a note entry naming what it answers, and the question's `answer` and
+        `state`. The item stops awaiting a person once no question waits."""
+        with self.lock:
+            item = self.items[number]
+            q = next(q for q in self.questions(number) if q["state"] == "waiting")
+            note = self.add_comment(number, text, author=author)
+            item["comments"][-1].update({"kind": "note", "answers": q["id"]})
+            q["state"] = "answered"
+            q["answer"] = {
+                "note": note,
+                "by": author,
+                "at": item["comments"][-1]["time"],
+                "grant": "close:acme",
+            }
+            if not any(x["state"] == "waiting" for x in self.questions(number)):
+                item["awaiting"] = None
+
+    def end_question(self, number: int, state: str = "withdrawn") -> None:
+        """A release withdraws the waiting question; a host at 0.28.1 or older leaves `ended`."""
+        with self.lock:
+            for q in self.questions(number):
+                if q["state"] == "waiting":
+                    q["state"] = state
+            self.items[number]["awaiting"] = None
+
     def item_json(self, number: int) -> dict:
         """The item as the ledger serves it: without `awaiting` on a pre-0.8.0 ledger."""
         item = self.items[number]
@@ -210,6 +247,18 @@ class FakeLedger:
         verb, resource, *words = shlex.split(command)
         args = dict(w.split("=", 1) for w in words)
         prefix = f"urn:gk:iki:ledger:{self.name}:"
+        if verb == "describe":
+            # Turtle, as a host's `describe` answers: an argument is `ik:inputName "<name>"`.
+            action = resource[len(prefix) :]
+            names = {"comment": ["item", "epoch", "handback", "rejects"], "note": ["item", "epoch"]}
+            if not self.no_asks and not self.asks_in_prose:
+                names["comment"].append("asks")
+                names["note"].append("answers")
+            prose = "A note; it answers nobody's question and asks nothing."
+            lines = ["@prefix ik: <https://ikigai-rs.dev/ns/ikigai#> .", f"<{resource}>"]
+            lines.append(f'    ik:summary "{prose}" ;')
+            lines += [f'    ik:input [ ik:inputName "{n}" ] ;' for n in names.get(action, [])]
+            return gonk.Answer(0, "\n".join(lines) + "\n    .\n", "")
         if resource == "urn:gk:iki:alias:scheme:gh" and verb == "sink":
             if self.refuse_aliases:
                 return gonk.Answer(1, "", "alias grant denied")
@@ -390,6 +439,23 @@ class FakeLedger:
             if self.refuse_comments:
                 self.refuse_comments -= 1
                 return gonk.Answer(1, "", f"error: the store refused the comment on {display}")
+            if args.get("asks") == "true":
+                if self.refuse_asks or self.no_asks:
+                    return gonk.Answer(1, "", f"error: {display}: too many questions")
+                claim = item.get("claim") or {}
+                iri = self.add_comment(item["number"], stdin.strip(), author=claim.get("holder"))
+                item["comments"][-1].update(
+                    {
+                        "kind": "question",
+                        "epoch": claim.get("epoch"),
+                        "holder": claim.get("holder"),
+                        "state": "waiting",
+                    }
+                )
+                item["awaiting"] = "urn:iki:ledger:awaiting:person"
+                return gonk.Answer(
+                    0, f"asked a question on {display} ({iri}) awaiting-person\n", ""
+                )
             if args.get("handback") and self.handbacks_by:
                 self.add_comment(
                     item["number"], stdin.strip(), author=self.handbacks_by, status="verified"
@@ -540,6 +606,7 @@ class Rig:
         )
         self.agent_flags: list[str] = []
         self.harness: str | None = None  # `[agent] harness`, for the fake agent's JSON output
+        self.agent_program: list[str] | None = None  # the agent's program, if not fake_agent.py
 
     @property
     def gh_argv(self) -> list[str]:
@@ -562,8 +629,7 @@ class Rig:
         }
         settings.update({k: v for k, v in overrides.items() if v is not None})
         command = [
-            sys.executable,
-            str(FAKES / "fake_agent.py"),
+            *(self.agent_program or [sys.executable, str(FAKES / "fake_agent.py")]),
             "--record",
             str(self.record),
             "--gh",

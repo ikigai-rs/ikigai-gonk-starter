@@ -107,3 +107,22 @@ assistive technology, if you are comfortable sharing them. You never need to dis
 disability. Anything security-sensitive goes through
 [private vulnerability reporting](https://github.com/ikigai-rs/ikigai-gonk-starter/security/advisories/new).
 **We acknowledge a report within 7 days**, and promise nothing further.
+
+## Worker questions (ledger item 5264)
+
+New sentences, each said in words, never by color or a sign alone:
+
+| Sentence | Test |
+| --- | --- |
+| "parked <item>: asked <question>; the claim is kept…" | `tests/test_worker_ask.py` `test_an_ask_parks_with_the_claim_held_the_slot_free_and_the_branch_pushed` |
+| "…hands <item> back: its agent asked a question…, and the question was not asked: <why>" | `test_asking_off_hands_back_saying_why`, `test_a_host_without_asks_hands_back_saying_why`, `test_a_refused_ask_hands_back_saying_why`, `test_a_failed_push_hands_back_saying_why` |
+| "The answer to your question (a dispatch note)… The wait was <time>." | `test_an_answer_resumes_the_same_session_after_a_restart` |
+| "parked <item>: dropped and not resumed: <question> was withdrawn/ended" | `test_a_withdrawn_or_ended_question_is_dropped` |
+| "it is awaiting a person's answer to `<holder>`'s question" | `test_an_item_awaiting_a_person_is_skipped_by_every_other_worker` |
+| "(gonk worker `<holder>`: the unfinished work is on the branch <branch> of <remote>.)" | `test_an_ask_parks_with_the_claim_held_the_slot_free_and_the_branch_pushed` |
+| "…hands <item> back: it stopped while asking its agent's question, and the question never reached the item" | `test_a_stop_before_the_post_hands_back_saying_so` |
+| "parked <item>: completed after a stop, with the question <IRI>" | `test_a_stop_after_the_post_is_completed_from_the_item` |
+| "parked <item> is answered, but the renewal failed (…); the record is kept, trying again at the next poll" | `test_only_a_conflict_drops_the_record_on_resume` |
+| "parked <item> is answered; repo:<name> is busy here, so it waits for the next poll" | `test_a_busy_repository_does_not_stop_the_loop` |
+
+Screen reader check of the log text: Blocked (no screen reader was run on this change).

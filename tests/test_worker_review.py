@@ -131,6 +131,15 @@ class ARun(unittest.TestCase):
         self.assertEqual(re.findall(r"\{[a-z_]+\}", prompt), [], "every token is filled in")
         self.assertEqual((self.r.rig.record / f"head-{n}").read_text(), self.r.head)
 
+    def test_a_review_job_is_never_parked_on_a_question(self):
+        # The agent is not told it may ask; one that writes the file anyway is handed back.
+        n = self.r.job()
+        outcome = self.r.run("--ask", "Which range?", asks="true")
+        self.assertNotEqual(outcome.code, worker.PARKED, outcome.summary)
+        self.assertNotIn("You may ask ONE question", self.r.rig.prompt(n))
+        self.assertIsNone(self.r.ledger.items[n]["claim"])
+        self.assertFalse([c for c, _ in self.r.ledger.calls if "asks=true" in c])
+
     def test_nothing_found_is_handed_back_saying_so_with_no_pull_request_looked_for(self):
         n = self.r.job()
         outcome = self.r.run("--report", report())
