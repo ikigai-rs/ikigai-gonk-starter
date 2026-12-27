@@ -107,3 +107,17 @@ assistive technology, if you are comfortable sharing them. You never need to dis
 disability. Anything security-sensitive goes through
 [private vulnerability reporting](https://github.com/ikigai-rs/ikigai-gonk-starter/security/advisories/new).
 **We acknowledge a report within 7 days**, and promise nothing further.
+
+## Worker questions (ledger item 5264)
+
+New sentences, each said in words, never by color or a sign alone:
+
+| Sentence | Test |
+| --- | --- |
+| "parked <item>: asked <question>; the claim is kept…" | `tests/test_worker_ask.py` `test_an_ask_parks_with_the_claim_held_the_slot_free_and_the_branch_pushed` |
+| "…hands <item> back: its agent asked a question…, and the question was not asked: <why>" | `test_asking_off_hands_back_saying_why`, `test_a_host_without_asks_hands_back_saying_why`, `test_a_refused_ask_hands_back_saying_why`, `test_a_failed_push_hands_back_saying_why` |
+| "The answer to your question (a dispatch note)… The wait was <time>." | `test_an_answer_resumes_the_same_session_after_a_restart` |
+| "parked <item>: dropped and not resumed: <question> was withdrawn/ended" | `test_a_withdrawn_or_ended_question_is_dropped` |
+| "it is awaiting a person's answer to `<holder>`'s question" | `test_an_item_awaiting_a_person_is_skipped_by_every_other_worker` |
+
+Screen reader check of the log text: Blocked (no screen reader was run on this change).

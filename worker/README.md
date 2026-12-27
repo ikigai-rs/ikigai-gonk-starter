@@ -1634,3 +1634,23 @@ the aliases. Duplicate mappings to the same item are safe; a mapping to another 
 refused without moving it. A registration or alias refusal is printed with its reason;
 the item remains closed and the command succeeds. Check this output: successful closing
 alone does not prove alias enrollment is complete.
+
+## Asking a person (questions)
+
+Asking is OFF until the operator turns it on with `asks = true` in the worker's configuration.
+Turn it on in this order: first every ledger host the worker talks to (ikigai-ledger main with
+the question design, whose `comment` Meta names `asks` and `note` names `answers`), then this
+loop, and only then may agents ask. A worker that finds the host's Meta without them hands the
+item back and says so, rather than wait forever.
+
+An agent asks by writing its question to `<item>.question` beside its report and exiting. The
+loop commits and pushes what is in the worktree to the item's branch (a failed push hands the
+item back, saying why), posts the question, keeps the claim at its epoch, stops renewing, and
+records the item in `.gonk/state/worker/<loop>/parked/`. No pull request is opened. At each
+poll it reads the item: once no question waits it renews first, checks the branch out at the
+same path and resumes the same session with every answer, marked as the dispatcher's, and how
+long the wait was. A run has a fresh `budget`; `claim_budget` (default 4 × budget) caps a claim.
+
+Only the machine that asked can resume. If that machine is gone, a dispatcher releases the
+claim, which withdraws the question; the branch named in the loop's log and on the remote
+holds the unfinished work, and the next holder can start from it.

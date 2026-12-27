@@ -4,6 +4,17 @@ What changed for those who run this starter: its tools, its worker and its rules
 A worker runs the `tools/worker.py` of its own checkout, so an entry says which commit a worker
 needs to run to get it.
 
+## Unreleased: questions
+
+- The worker loop parks an item whose agent asked a person a question (ledger item 5264): the
+  agent writes `<item>.question`; the loop checks that the host's `comment` Meta names `asks`
+  and `note` names `answers`, commits and pushes the unfinished work, posts the question with
+  `comment asks=true epoch=<n>`, keeps the claim, stops renewing and frees its slot. The record
+  (`.gonk/state/worker/parked/`) survives a restart. When every question is answered it renews
+  at the epoch first, checks the branch out where it ran, and resumes the Claude Code session
+  with the answer as a dispatch note (fresh, with question and answer, when the session is
+  gone). A withdrawn or ended question drops the record. Off until `asks = true`.
+
 ## Unreleased (patch)
 
 Additive: nothing that worked before changes.

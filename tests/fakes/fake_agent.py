@@ -51,6 +51,7 @@ def main() -> int:
     p.add_argument("--emit")
     p.add_argument("--model")
     p.add_argument("--pr-body", help="the pull request's description, for `gh pr create --body`")
+    p.add_argument("--ask", help="write this question beside the report file and exit")
     p.add_argument("prompt")
     args = p.parse_args()
 
@@ -66,6 +67,10 @@ def main() -> int:
 
     head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True)
     (record / f"head-{args.item}").write_text(head.stdout.strip())
+    if args.ask is not None and "The answer to your question" not in args.prompt:
+        Path("UNFINISHED.txt").write_text("half done\n")
+        Path(args.report_file).with_suffix(".question").write_text(args.ask + "\n")
+        return 0
     if args.report is not None:
         Path(args.report_file).write_text(args.report)
     if args.dirty:
