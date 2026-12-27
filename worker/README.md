@@ -1649,8 +1649,24 @@ item back, saying why), posts the question, keeps the claim at its epoch, stops 
 records the item in `.gonk/state/worker/<loop>/parked/`. No pull request is opened. At each
 poll it reads the item: once no question waits it renews first, checks the branch out at the
 same path and resumes the same session with every answer, marked as the dispatcher's, and how
-long the wait was. A run has a fresh `budget`; `claim_budget` (default 4 × budget) caps a claim.
+long the wait was. A run has a fresh `budget`, never more than what is left of
+`claim_budget` (default 4 × budget), the cap on all of a claim's runs.
+
+The record is written before the question is posted, marked "asking", and completed with the
+question's IRI after; a loop stopped between the two settles it from the item at its next
+poll: a waiting question at the claim's epoch and holder completes it, and none hands the item
+back saying the question never reached it. A renewal that fails for any reason but a Conflict
+keeps the record for the next poll; a Conflict (the claim is no longer this worker's) drops it.
+An answered item whose repository is busy on this machine waits, and the loop goes on to other
+parked items and ordinary work.
+
+Only a command whose program is named `claude` is resumed with `--resume <session>`. A wrapper
+(`sudo -u agent claude`, with `harness = "claude"`) is never rewritten: it starts a fresh
+session with the item, the question and the answer, as when the session is gone.
+
+`run --once` exits 5 when its agent asked a question: the item is parked, its claim kept and
+the slot free; a later `run` resumes it once the question is answered.
 
 Only the machine that asked can resume. If that machine is gone, a dispatcher releases the
-claim, which withdraws the question; the branch named in the loop's log and on the remote
-holds the unfinished work, and the next holder can start from it.
+claim, which withdraws the question; the loop writes the branch on the item, in a line below
+the agent's question, and the next holder can start from that branch.

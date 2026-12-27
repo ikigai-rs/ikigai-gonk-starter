@@ -131,10 +131,10 @@ import gonk  # noqa: E402  (beside this file; the path above makes it importable
 import review_findings  # noqa: E402
 import trail  # noqa: E402
 import upstream_guard  # noqa: E402
+import worker_ask  # noqa: E402
 import worker_onboard  # noqa: E402
 import worker_session  # noqa: E402
 import worker_usage  # noqa: E402
-import worker_ask  # noqa: E402
 
 # --------------------------------------------------------------------------- durations
 
@@ -1272,8 +1272,13 @@ def make_workspace(
     while (home / name).exists():
         k += 1
         name = f"item-{number}.{k}"
-    if at is not None and at.parent == home and not at.exists():
-        name = at.name  # a parked item comes back where it ran: its session knows that path
+    if branch is not None and at is not None and at.parent == home:
+        if at.exists():
+            # Left by a loop stopped while parking: its work was pushed before the record was
+            # written, so the worktree is removed and the branch checked out again from there.
+            git("worktree", "remove", "--force", str(at), cwd=source)
+        if not at.exists():
+            name = at.name  # a parked item comes back where it ran: its session knows that path
     path = home / name
     if branch is not None:
         # A parked item's pushed branch, checked out again under its own name.
@@ -2125,7 +2130,9 @@ def stop_process(proc: subprocess.Popen, grace: int) -> None:
 
 # Exit codes of `run --once`, and the outcome of one item.
 HANDED_BACK, ERROR, CONFIG, NOTHING, NOT_HANDED_BACK = 0, 1, 2, 3, 4
-PARKED = 5  # the agent asked a question: the claim is kept, the slot is free
+# 5: the agent asked a person a question; the item is parked with its claim kept, the slot is
+# free, and the loop resumes it when the question is answered.
+PARKED = 5
 
 
 @dataclass
@@ -2577,6 +2584,10 @@ class Worker:
         number, display, holder = item["number"], item.get("display"), self.cfg.holder
         job = None
         rec, note, same_session = resume if resume else (None, "", False)
+        budget = self.wc.budget
+        if rec is not None:
+            # A fresh budget per run, and the cap per claim holds during a run too.
+            budget = max(1, min(budget, int(self.wc.claim_budget - rec.used)))
         if rec is not None:
             ws = make_workspace(self.root, repo, number, branch=rec.branch, at=Path(rec.path))
             ws.holder.write_text(holder + "\n", encoding="utf-8")
@@ -2600,7 +2611,7 @@ class Worker:
             self.cfg.ledger,
             ws,
             repo,
-            self.wc.budget,
+            budget,
             self.wc.routers,
             job,
             asks=self.wc.asks and job is None,
@@ -2654,7 +2665,7 @@ class Worker:
             reader = worker_session.Reader(proc.stdout, out, seen) if seen else None
             if reader:
                 reader.start()
-            ended, code = self.watch(proc, started, beat)
+            ended, code = self.watch(proc, started, beat, budget)
             if reader:
                 # The agent's process group is gone, so its output ends; a descendant that
                 # left the group and holds the pipe open is not waited for.
@@ -2825,9 +2836,16 @@ class Worker:
             return f"`git add` failed: {add.stderr.strip()}"
         if git("diff", "--cached", "--quiet", cwd=ws.path).returncode:
             done = git(
-                "-c", "user.name=gonk worker", "-c", "user.email=worker@ikigai-rs.invalid",
-                "commit", "--quiet", "--no-verify", "-m",
-                f"Unfinished work on {display}, parked on a question", cwd=ws.path,
+                "-c",
+                "user.name=gonk worker",
+                "-c",
+                "user.email=worker@ikigai-rs.invalid",
+                "commit",
+                "--quiet",
+                "--no-verify",
+                "-m",
+                f"Unfinished work on {display}, parked on a question",
+                cwd=ws.path,
             )
             if done.returncode:
                 return f"`git commit` failed: {done.stderr.strip() or done.stdout.strip()}"
@@ -2837,25 +2855,39 @@ class Worker:
         return None
 
     def ask(
-        self, item: dict, repo: Repo, ws: Workspace, beat: Heartbeat, session, took: str,
-        used: float, rec=None,
+        self,
+        item: dict,
+        repo: Repo,
+        ws: Workspace,
+        beat: Heartbeat,
+        session,
+        took: str,
+        used: float,
+        rec=None,
     ) -> Outcome:
         """The agent wrote a question: post it, park the item and free the slot, or hand back
-        saying why it could not be asked."""
+        saying why it could not be asked. The record is written "asking" BEFORE the post and
+        completed with the question's IRI after, so a stop between them is settled from the
+        item (`settle_asking`), never left as a question no loop resumes."""
         number, display, holder = item["number"], item.get("display"), self.cfg.holder
         question = ws.question.read_text(encoding="utf-8").strip()
         where = f"the worktree is kept at {ws.path} (branch {ws.branch}, log {ws.log})"
 
         def give_back(why: str) -> Outcome:
+            text = cut_comment(question)
+            mark = fence(text)
             note = "\n".join(
                 [
                     f"gonk worker `{holder}` hands {display} back: its agent asked a question "
                     f"after {took}, and the question was not asked: {why}. {where}.",
                     "The question was:",
-                    fence(cut_comment(question)),
+                    f"{mark}text",
+                    text,
+                    mark,
                     session.line,
                 ]
             )
+            self.parked.drop(self.cfg.ledger, number)
             self.release_if_ours(number, note)
             return Outcome(NOT_HANDED_BACK, note.splitlines()[0])
 
@@ -2867,34 +2899,43 @@ class Worker:
         why = self.push_unfinished(ws, display)
         if why:
             return give_back(why)
-        posted = self.ledger.comment(number, question, asks="true")
+        epoch = self.ledger.epochs.get(number)
+        summary = session.summary or {}
+        texts = dict((rec.extra or {}).get("texts", {})) if rec else {}
+        record = worker_ask.Parked(
+            ledger=self.cfg.ledger,
+            number=number,
+            epoch=epoch,
+            repo=repo.name,
+            branch=ws.branch,
+            path=str(ws.path),
+            questions=list(rec.questions) if rec else [],
+            asked_at=gonk.iso_now().isoformat(timespec="seconds"),
+            state=worker_ask.ASKING,
+            session=summary.get("session") or (rec.session if rec else None),
+            harness=self.wc.harness,
+            used=used,
+            runs=(rec.runs + 1) if rec else 1,
+            extra={"texts": texts, "asking": question},
+        )
+        self.parked.save(record)  # before the post: a stop after it is settled from the item
+        # The loop's own line under the agent's question: where the unfinished work is, for a
+        # dispatcher whose worker machine is gone.
+        text = (
+            f"{question}\n\n(gonk worker `{holder}`: the unfinished work is on the branch "
+            f"{ws.branch} of {repo.remote}.)"
+        )
+        posted = self.post_question(number, text)
         if not posted.ok:
             return give_back(f"the ledger refused it: {posted.text()}")
         iri = worker_ask.question_iri(posted.out)
         if iri is None:
+            found, _ = self.ledger.item(number)
+            iri = worker_ask.waiting_question(found or {}, epoch, holder)
+        if iri is None:
             return give_back(f"the ledger named no question in its answer ({posted.out.strip()})")
         beat.stop()  # the lease is left as it is while a person decides
-        epoch = self.ledger.epochs.get(number)
-        summary = session.summary or {}
-        asked = list(rec.questions) + [iri] if rec else [iri]
-        self.parked.save(
-            worker_ask.Parked(
-                ledger=self.cfg.ledger,
-                number=number,
-                epoch=epoch,
-                repo=repo.name,
-                branch=ws.branch,
-                path=str(ws.path),
-                questions=asked,
-                asked_at=gonk.iso_now(),
-                session=summary.get("session") or (rec.session if rec else None),
-                harness=self.wc.harness,
-                used=used,
-                runs=(rec.runs + 1) if rec else 1,
-                extra={"texts": {**((rec.extra or {}).get("texts", {}) if rec else {}),
-                                 iri: question}},
-            )
-        )
+        self.complete_park(record, iri)
         remove_workspace(ws)
         at = f" at epoch {epoch}" if epoch is not None else ""
         return Outcome(
@@ -2903,9 +2944,50 @@ class Worker:
             "pushed and the slot is free until it is answered",
         )
 
+    def post_question(self, number: int, text: str) -> gonk.Answer:
+        return self.ledger.comment(number, text, asks="true")
+
+    def complete_park(self, rec, iri: str) -> None:
+        extra = dict(rec.extra or {})
+        texts = dict(extra.get("texts", {}))
+        texts[iri] = extra.pop("asking", "")
+        extra["texts"] = texts
+        rec.extra = extra
+        rec.questions = [*rec.questions, iri]
+        rec.state = worker_ask.PARKED
+        self.parked.save(rec)
+
+    def settle_asking(self, rec, item: dict) -> Outcome | None:
+        """A record left "asking" by a stop between its save and the post being recorded: a
+        waiting question at this claim's epoch and holder completes it; none means the post
+        never landed, and the item is handed back saying so."""
+        display = f"{self.cfg.ledger}#{rec.number}"
+        iri = worker_ask.waiting_question(item, rec.epoch, self.cfg.holder)
+        if iri is not None and iri not in rec.questions:
+            self.complete_park(rec, iri)
+            log(f"parked {display}: completed after a stop, with the question {iri}")
+            return None
+        self.parked.drop(rec.ledger, rec.number)
+        if rec.epoch is not None:
+            with self.ledger.guard:
+                self.ledger.epochs[rec.number] = rec.epoch
+        note = (
+            f"gonk worker `{self.cfg.holder}` hands {display} back: it stopped while asking its "
+            "agent's question, and the question never reached the item. The unfinished work is "
+            f"on the branch {rec.branch}. The question was:"
+        )
+        asked = cut_comment(str((rec.extra or {}).get("asking", "")))
+        mark = fence(asked)
+        note = "\n".join([note, f"{mark}text", asked, mark])
+        self.release_if_ours(rec.number, note)
+        self.ledger.forget(rec.number)
+        return Outcome(NOT_HANDED_BACK, note.splitlines()[0], rec.number)
+
     def resume_parked(self) -> Outcome | None:
         """Look at each parked item: resume one whose questions are all answered, drop one
-        whose question was withdrawn or ended or whose claim is gone, keep the rest."""
+        whose question was withdrawn or ended or whose claim is gone, keep the rest. An item
+        whose repository is busy, or whose renewal failed short of a Conflict, waits for the
+        next poll, and the loop goes on to the next one, then to ordinary work."""
         for rec in self.parked.all(self.cfg.ledger):
             display = f"{self.cfg.ledger}#{rec.number}"
             item, err = self.ledger.item(rec.number)
@@ -2918,79 +3000,109 @@ class Worker:
                 rec.epoch is not None and epoch is not None and epoch != rec.epoch
             ):
                 self.parked.drop(rec.ledger, rec.number)
-                log(f"parked {display}: dropped, the claim is no longer this worker's at its "
-                    f"epoch; the branch {rec.branch} is on the remote")
+                log(
+                    f"parked {display}: dropped, the claim is no longer this worker's at its "
+                    f"epoch; the branch {rec.branch} is on the remote"
+                )
+                continue
+            if rec.state == worker_ask.ASKING:
+                settled = self.settle_asking(rec, item)
+                if settled is not None:
+                    return settled
                 continue
             found, answers = worker_ask.states(item, rec.questions)
-            gone = [f"{iri} was {state}" for iri, state in found.items()
-                    if state in worker_ask.DROPPED]
+            gone = [
+                f"{iri} was {state}" for iri, state in found.items() if state in worker_ask.DROPPED
+            ]
             if gone:
                 self.parked.drop(rec.ledger, rec.number)
-                log(f"parked {display}: dropped and not resumed: {'; '.join(gone)}; the branch "
-                    f"{rec.branch} is on the remote")
+                log(
+                    f"parked {display}: dropped and not resumed: {'; '.join(gone)}; the branch "
+                    f"{rec.branch} is on the remote"
+                )
                 continue
             if any(state != worker_ask.ANSWERED for state in found.values()):
                 continue
-            return self.resume(item, rec, answers)
+            outcome = self.resume(item, rec, answers)
+            if outcome is not None:
+                return outcome
         return None
 
-    def resume(self, item: dict, rec, answers: list) -> Outcome:
+    def resume(self, item: dict, rec, answers: list) -> Outcome | None:
+        """Resume an answered item: the repository's lock first, then the renewal, and only
+        then is the record dropped. None when it must wait for the next poll."""
         number, display, holder = rec.number, f"{self.cfg.ledger}#{rec.number}", self.cfg.holder
-        if rec.epoch is not None:
-            with self.ledger.guard:
-                self.ledger.epochs[number] = rec.epoch
-        # Renew first, as soon as the answer is seen: an answered item is an ordinary claimed
-        # item again, and may count as stalled at once.
-        renewed = self.ledger.claim(number, holder, self.wc.lease, renew=True)
-        if not renewed.ok:
-            self.parked.drop(rec.ledger, rec.number)
-            self.ledger.forget(number)
-            return Outcome(
-                NOT_HANDED_BACK,
-                f"parked {display} was answered, but the renewal was refused "
-                f"({renewed.text()}); dropped, the branch {rec.branch} is on the remote",
-                number,
-            )
-        self.parked.drop(rec.ledger, rec.number)
         repo, problem = self.wc.repository(rec.repo)
-        if repo is None or rec.used >= self.wc.claim_budget:
-            why = problem or (
-                f"this claim has used {spoken(rec.used)} of its {spoken(self.wc.claim_budget)}"
+        lock = RepoLock(self.wc.state_dir, repo.name) if repo is not None else None
+        if lock is not None and not lock.acquire():
+            log(
+                f"parked {display} is answered; repo:{repo.name} is busy here, so it waits for "
+                "the next poll"
             )
-            note = (f"gonk worker `{holder}` saw the answer on {display} and hands it back "
-                    f"without resuming: {why}. The unfinished work is on {rec.branch}.")
-            self.release_if_ours(number, note)
-            self.ledger.forget(number)
-            return Outcome(NOT_HANDED_BACK, note, number)
-        same = rec.harness == "claude" and worker_ask.claude_session_exists(
-            self.claude_projects, rec.session
-        )
-        texts = (rec.extra or {}).get("texts", {})
-        wait = spoken(worker_ask.waited(rec.asked_at))
-        note = worker_ask.dispatch_note(rec, texts, answers, wait, fresh=not same)
-        how = f"session {rec.session}" if same else "a fresh session (the old one is gone)"
-        log(f"resuming {display} after {wait}: {how}, on {rec.branch}")
-        lock = RepoLock(self.wc.state_dir, repo.name)
-        if not lock.acquire():
-            self.parked.save(rec)  # the repository is busy here: try again at the next poll
-            return Outcome(NOTHING, f"{display} is answered; repo:{repo.name} is busy", number)
-        beat = Heartbeat(self.ledger, number, holder, self.wc.lease, self.wc.renew_every)
-        beat.start()
+            return None
         try:
-            outcome = self.work_claimed(item, repo, beat, resume=(rec, note, same))
-        except Exception as e:  # noqa: BLE001
-            beat.stop()
-            what = str(e) if isinstance(e, StepFailed) else f"{type(e).__name__}: {e}"
-            note = f"gonk worker `{holder}` failed resuming {display} and hands it back: {what}"
-            self.release_if_ours(number, note)
-            outcome = Outcome(ERROR, note, number)
+            if rec.epoch is not None:
+                with self.ledger.guard:
+                    self.ledger.epochs[number] = rec.epoch
+            # Renew first, as soon as the answer is seen: an answered item is an ordinary
+            # claimed item again, and may count as stalled at once.
+            renewed = self.ledger.claim(number, holder, self.wc.lease, renew=True)
+            if not renewed.ok:
+                if not renewed.conflict:
+                    self.ledger.forget(number)
+                    log(
+                        f"parked {display} is answered, but the renewal failed "
+                        f"({renewed.text()}); the record is kept, trying again at the next poll"
+                    )
+                    return None
+                self.parked.drop(rec.ledger, rec.number)
+                self.ledger.forget(number)
+                return Outcome(
+                    NOT_HANDED_BACK,
+                    f"parked {display} was answered, but the renewal was refused as a Conflict "
+                    f"({renewed.text()}); dropped, the branch {rec.branch} is on the remote",
+                    number,
+                )
+            self.parked.drop(rec.ledger, rec.number)
+            if repo is None or rec.used >= self.wc.claim_budget:
+                why = problem or (
+                    f"this claim has used {spoken(rec.used)} of its {spoken(self.wc.claim_budget)}"
+                )
+                note = (
+                    f"gonk worker `{holder}` saw the answer on {display} and hands it back "
+                    f"without resuming: {why}. The unfinished work is on {rec.branch}."
+                )
+                self.release_if_ours(number, note)
+                self.ledger.forget(number)
+                return Outcome(NOT_HANDED_BACK, note, number)
+            argv = self.wc.command
+            same = worker_ask.can_resume(rec.harness, argv) and worker_ask.claude_session_exists(
+                self.claude_projects, rec.session
+            )
+            texts = (rec.extra or {}).get("texts", {})
+            wait = spoken(worker_ask.waited(rec.asked_at))
+            note = worker_ask.dispatch_note(rec, texts, answers, wait, not same, fence)
+            how = f"session {rec.session}" if same else "a fresh session"
+            log(f"resuming {display} after {wait}: {how}, on {rec.branch}")
+            beat = Heartbeat(self.ledger, number, holder, self.wc.lease, self.wc.renew_every)
+            beat.start()
+            try:
+                outcome = self.work_claimed(item, repo, beat, resume=(rec, note, same))
+            except Exception as e:  # noqa: BLE001
+                beat.stop()
+                what = str(e) if isinstance(e, StepFailed) else f"{type(e).__name__}: {e}"
+                note = f"gonk worker `{holder}` failed resuming {display} and hands it back: {what}"
+                self.release_if_ours(number, note)
+                outcome = Outcome(ERROR, note, number)
+            finally:
+                beat.stop()
+                self.ledger.forget(number)
+            outcome.number, outcome.renewals = number, beat.renewals
+            log(outcome.summary)
+            return outcome
         finally:
-            beat.stop()
-            lock.release()
-            self.ledger.forget(number)
-        outcome.number, outcome.renewals = number, beat.renewals
-        log(outcome.summary)
-        return outcome
+            if lock is not None:
+                lock.release()
 
     def finish_review(
         self,
@@ -3101,9 +3213,11 @@ class Worker:
             HANDED_BACK, f"handed {display} back with {len(findings)} findings; claim {state}"
         )
 
-    def watch(self, proc: subprocess.Popen, started: float, beat: Heartbeat):
+    def watch(
+        self, proc: subprocess.Popen, started: float, beat: Heartbeat, budget: int | None = None
+    ):
         """Wait for the agent, stopping it on a lost claim, an overrun or a shutdown."""
-        deadline = started + self.wc.budget
+        deadline = started + (self.wc.budget if budget is None else budget)
         while True:
             try:
                 return "agent", proc.wait(timeout=0.25)
@@ -3796,7 +3910,12 @@ def parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="command", required=True)
 
     s = sub.add_parser("run", help="take items and work them: a loop, or --once")
-    s.add_argument("--once", action="store_true", help="one item, then exit (3: nothing to take)")
+    s.add_argument(
+        "--once",
+        action="store_true",
+        help="one item, then exit (3: nothing to take; 5: the agent asked a person a question, "
+        "and the item is parked with its claim kept until the answer resumes it)",
+    )
     s.add_argument("--labels", help="override the configured labels (comma-separated)")
     s.add_argument("--keep", action="store_true", help="keep each worktree after its hand-back")
     s.set_defaults(run=cmd_run)

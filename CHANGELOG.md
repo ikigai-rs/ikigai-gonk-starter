@@ -14,6 +14,14 @@ needs to run to get it.
   at the epoch first, checks the branch out where it ran, and resumes the Claude Code session
   with the answer as a dispatch note (fresh, with question and answer, when the session is
   gone). A withdrawn or ended question drops the record. Off until `asks = true`.
+- Questions, reworked (ledger item 5264, PR 114): the record is saved "asking" before the post
+  and settled from the item after a stop; the question's state is read from its own entry in
+  `comments` (`kind: question`, `state`), and its IRI from the parentheses of the ledger's answer;
+  the Meta check reads `ik:inputName "asks"`/`"answers"` in the Turtle, not the bare word; a
+  wrapper is never given `--resume`; only a Conflict drops a record on resume; a busy repository
+  no longer stops the loop; the branch is written under the question; a resumed run gets at most
+  what is left of `claim_budget`; the answer is fenced so it cannot close its block; `run --once`
+  exits 5 for a parked item.
 
 ## Unreleased (patch)
 

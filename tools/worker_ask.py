@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -31,7 +32,13 @@ ASK_RULE = """\
 WAITING, ANSWERED, WITHDRAWN, ENDED = "waiting", "answered", "withdrawn", "ended"
 DROPPED = (WITHDRAWN, ENDED)
 
-IRI = re.compile(r"urn:iki:ledger:[^\s<>\"]+")
+# The question's IRI in the ledger's plain answer to `comment asks=true`:
+# `asked a question on acme#1 (<comment IRI>) awaiting-person`.
+ASKED = re.compile(r"\(([^()\s]+)\)")
+
+# A record is written "asking" before the question is posted, and completed "parked" with the
+# question's IRI after: a stop between the two is settled from the item at the next poll.
+ASKING, PARKED = "asking", "parked"
 
 
 @dataclass
@@ -46,6 +53,7 @@ class Parked:
     path: str  # the worktree's path: a harness's session is found by the directory it ran in
     questions: list[str]
     asked_at: str
+    state: str = PARKED
     session: str | None = None
     harness: str | None = None
     used: float = 0.0  # seconds of agent time this claim has spent so far, against the cap
@@ -88,14 +96,18 @@ class ParkStore:
 
 
 def offers(described: str, argument: str) -> bool:
-    """Whether an action's Meta (what `describe` answers) names `argument`."""
-    return re.search(rf"(?<![A-Za-z0-9_]){re.escape(argument)}(?![A-Za-z0-9_])", described) is not None
+    """Whether an action's Meta (the Turtle `describe` answers) has `argument` as an argument:
+    `ik:inputName "<argument>"`, or the full IRI of `inputName`. The bare word is not enough:
+    a host's prose may say "answers" (the `note` action at 0.28.1 does) with no such argument."""
+    name = re.escape(json.dumps(argument))
+    return re.search(rf"(?:\bik:|[#/])inputName>?\s+{name}", described or "") is not None
 
 
 def question_iri(out: str) -> str | None:
-    """The question's IRI from the ledger's answer to `comment asks=true`."""
-    found = IRI.findall(out or "")
-    return found[-1].rstrip(".,;:)") if found else None
+    """The question's IRI from the ledger's answer to `comment asks=true`, read from the
+    parentheses: `asked a question on acme#1 (<comment IRI>) awaiting-person`."""
+    found = ASKED.findall(out or "")
+    return found[-1] if found else None
 
 
 @dataclass
@@ -107,44 +119,55 @@ class Answer:
 
 
 def question_entries(item: dict) -> dict[str, dict]:
-    """Each question on the item, by IRI: from `questions`, or from comments that carry one."""
-    entries: dict[str, dict] = {}
-    for q in item.get("questions") or []:
-        iri = q.get("id") or q.get("question")
-        if iri:
-            entries[iri] = q
-    for c in item.get("comments") or []:
-        if c.get("question") and c.get("id") and c["id"] not in entries:
-            entries[c["id"]] = c
-    return entries
+    """Each question on the item, by IRI: the entries of `comments` whose `kind` is `question`."""
+    return {
+        c["id"]: c
+        for c in item.get("comments") or []
+        if isinstance(c, dict) and c.get("kind") == "question" and c.get("id")
+    }
+
+
+def waiting_question(item: dict, epoch: int | None, holder: str) -> str | None:
+    """The IRI of a question waiting on the item at this claim's epoch and holder, if any: how a
+    record left "asking" by a stop after the post is completed."""
+    for iri, q in question_entries(item).items():
+        if q.get("state") != WAITING or q.get("holder") != holder:
+            continue
+        if epoch is None or q.get("epoch") is None or q.get("epoch") == epoch:
+            return iri
+    return None
 
 
 def states(item: dict, asked: list[str]) -> tuple[dict[str, str], list[Answer]]:
-    """The state of each question asked, and the answers to them: a note after the question
-    that `answers` it counts as answered even where the question's state is not served yet."""
+    """The state of each question asked, from the question's own `state` only (a question the
+    item does not list is still waiting), and the answer to each answered one: the note its
+    `answer` names, with who answered and when."""
     entries = question_entries(item)
     notes = {
-        c.get("answers"): c for c in item.get("comments") or [] if c.get("answers") in asked
+        c.get("id"): c
+        for c in item.get("comments") or []
+        if isinstance(c, dict) and c.get("kind") == "note"
     }
     found: dict[str, str] = {}
     answers: list[Answer] = []
     for iri in asked:
         entry = entries.get(iri) or {}
-        state = entry.get("state") or (ANSWERED if iri in notes else WAITING)
-        if iri in notes and state == WAITING:
-            state = ANSWERED
+        state = entry.get("state") or WAITING
         found[iri] = state
-        if state == ANSWERED:
-            note = notes.get(iri)
-            given = entry.get("answer") if isinstance(entry.get("answer"), dict) else {}
-            answers.append(
-                Answer(
-                    iri,
-                    (note or {}).get("text") or given.get("text") or "",
-                    (note or {}).get("author") or given.get("author") or "unknown",
-                    (note or {}).get("time") or given.get("time") or "",
-                )
+        if state != ANSWERED:
+            continue
+        given = entry.get("answer") if isinstance(entry.get("answer"), dict) else {}
+        note = notes.get(given.get("note")) or next(
+            (n for n in notes.values() if n.get("answers") == iri), {}
+        )
+        answers.append(
+            Answer(
+                iri,
+                note.get("text") or "",
+                given.get("by") or note.get("author") or "unknown",
+                given.get("at") or note.get("time") or "",
             )
+        )
     return found, answers
 
 
@@ -162,8 +185,14 @@ def waited(asked_at: str, now: datetime | None = None) -> float:
     return max(0.0, ((now or datetime.now(UTC)) - start).total_seconds())
 
 
-def dispatch_note(rec: Parked, questions: dict[str, str], answers: list[Answer], wait: str,
-                  fresh: bool) -> str:
+def dispatch_note(
+    rec: Parked,
+    questions: dict[str, str],
+    answers: list[Answer],
+    wait: str,
+    fresh: bool,
+    fence: Callable[[str], str],
+) -> str:
     """The answer, as the dispatcher's note between the fixed rules and the task."""
     lines = [
         "## The answer to your question (a dispatch note)",
@@ -179,10 +208,20 @@ def dispatch_note(rec: Parked, questions: dict[str, str], answers: list[Answer],
             f"work is on the branch {rec.branch}, checked out here. What you asked:",
         ]
         for iri in rec.questions:
-            lines += ["", f"Question {iri}:", "", "```text", questions.get(iri, "").strip(), "```"]
+            text = questions.get(iri, "").strip()
+            mark = fence(text)
+            lines += ["", f"Question {iri}:", "", f"{mark}text", text, mark]
     for a in answers:
-        lines += ["", f"Answer to {a.question}, by {a.author} at {a.time}:", "", "```text",
-                  a.text.strip(), "```"]
+        text = a.text.strip()
+        mark = fence(text)
+        lines += [
+            "",
+            f"Answer to {a.question}, by {a.author} at {a.time}:",
+            "",
+            f"{mark}text",
+            text,
+            mark,
+        ]
     return "\n".join(lines) + "\n"
 
 
@@ -193,8 +232,14 @@ def claude_session_exists(projects: Path, session: str | None) -> bool:
     return any(projects.glob(f"*/{session}.jsonl"))
 
 
+def can_resume(harness: str | None, argv: list[str]) -> bool:
+    return bool(argv) and harness == "claude" and Path(argv[0]).name == harness
+
+
 def resume_argv(harness: str | None, argv: list[str], session: str) -> list[str]:
-    """The agent's command, resuming `session`; only Claude Code's `--resume` is known."""
-    if harness == "claude":
+    """The agent's command, resuming `session`: only Claude Code's `--resume`, and only when the
+    program's own name is the harness (as `worker_session.with_json_output`). A wrapper such as
+    `sudo … claude` is never rewritten: it starts fresh with the question and the answer."""
+    if can_resume(harness, argv) and session:
         return [argv[0], "--resume", session, *argv[1:]]
     return argv
