@@ -6,17 +6,22 @@ branch and "open a pull request" through the stub gh, or report evidence without
     fake_agent.py --record <dir> --gh "<argv of the stub gh>" --branch B --item N
                   [--sleep S] [--no-pr] [--pr-body TEXT] [--evidence URL --report-file P] [--exit N]
                   [--report TEXT] [--dirty] [--ignored] [--commit-only]
-                  [--emit FILE] [--model NAME] -- <prompt>
+                  [--emit FILE] [--model NAME] [--tmp-body TEXT] -- <prompt>
 
 The report, dirty, ignored and commit-only flags are a reviewer's: write TEXT to the report file,
 leave an untracked file, leave a file `.gitignore` covers, or commit and push nothing further.
 `--emit` prints FILE to stdout before anything else, as a harness prints its JSON output (the
 recorded fixtures in tests/fixtures/sessions/); `--model` is read by the worker, not here.
+`--tmp-body` writes TEXT to `$TMPDIR/body.md` before its sleep, records what it found there and
+its environment's temporary directories, and posts what the file holds after the sleep as the
+pull request's description, as an agent writing its description to a file does.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
+import os
 import shlex
 import subprocess
 import sys
@@ -52,6 +57,7 @@ def main() -> int:
     p.add_argument("--model")
     p.add_argument("--pr-body", help="the pull request's description, for `gh pr create --body`")
     p.add_argument("--ask", help="write this question beside the report file and exit")
+    p.add_argument("--tmp-body", help="write it to $TMPDIR/body.md, post it after the sleep")
     p.add_argument("prompt")
     args = p.parse_args()
 
@@ -63,7 +69,20 @@ def main() -> int:
     (record / f"prompt-{args.item}.md").write_text(args.prompt)
     (record / f"cwd-{args.item}").write_text(str(Path.cwd()))
     (record / f"started-{args.item}").write_text(str(time.time()))
+    if args.tmp_body is not None:
+        tmp = Path(os.environ["TMPDIR"])
+        body = tmp / "body.md"
+        seen = {
+            "env": {name: os.environ.get(name) for name in ("TMPDIR", "TMP", "TEMP")},
+            "mode": oct(tmp.stat().st_mode & 0o777),
+            "found": body.read_text() if body.exists() else None,
+            "entries": sorted(e.name for e in tmp.iterdir()),
+        }
+        (record / f"tmp-{args.item}.json").write_text(json.dumps(seen))
+        body.write_text(args.tmp_body)
     time.sleep(args.sleep)
+    if args.tmp_body is not None:
+        args.pr_body = (Path(os.environ["TMPDIR"]) / "body.md").read_text()
 
     head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True)
     (record / f"head-{args.item}").write_text(head.stdout.strip())

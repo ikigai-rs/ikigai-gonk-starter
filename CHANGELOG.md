@@ -27,6 +27,18 @@ needs to run to get it.
 
 Additive: nothing that worked before changes.
 
+- **A temporary directory per job** (ledger item 5355). A worker posted another job's pull
+  request description, left as `/tmp/body.md`. Each job now runs with a directory of its own
+  (mode 700, outside the worktree, `gonk-<item>-p<loop pid>-<random>`) as `TMPDIR`, `TMP` and
+  `TEMP` (and `{tmpdir}` in a command), removed when the job ends however it ends; a loop
+  removes, when it starts, those whose loop no longer runs. A per-account temporary directory
+  too long to leave room for a Unix socket (macOS's) gives way to `/tmp`. The brief says to
+  write temporary files there, to name `ledger #<N>` in the description and to read it back
+  after posting; the hand-back adds an `Item check:` line when the description does not name
+  the item. Nothing already in `/tmp` is touched: `worker/README.md`, "Temporary files", has
+  the command that lists those files. Upgrade: restart each loop on this commit or later; no
+  configuration changes.
+
 - **Read Deliverables tables without outer pipes** (ledger item 5231). The worker
   recognizes a header followed by a delimiter row, including escaped pipes, and still
   skips fenced examples and reads only the first table. The brief shows the preferred

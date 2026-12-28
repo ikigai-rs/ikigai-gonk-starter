@@ -109,6 +109,7 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -189,6 +190,7 @@ TOKENS = (
     "{repo}",  # the repository's name, as in its `repo:` label
     "{report_file}",  # where the agent writes evidence when it opens no pull request
     "{profile}",  # [agent] profile, for an agent with profiles (hermes)
+    "{tmpdir}",  # the job's own temporary directory, also its TMPDIR, TMP and TEMP
 )
 
 # THE UPSTREAM GUARD (tools/upstream_guard.py, ledger item 4449). Twice a worker posted on a
@@ -1327,6 +1329,114 @@ def remove_workspace(ws: Workspace) -> None:
         leftover.unlink(missing_ok=True)
 
 
+# ----------------------------------------------------------------- a job's temporary directory
+
+# Each job's own temporary directory (ledger item 5355): `gonk-<item>-p<pid>-<random>`, made by
+# mkdtemp (mode 700, created exclusively, so it is safe in a shared /tmp), outside the worktree,
+# and given to the agent as TMPDIR, TMP and TEMP. The pid is the worker loop's: a directory
+# whose loop no longer runs is a leftover, removed when a loop starts.
+JOB_TMP = re.compile(r"^gonk-(\d+)-p(\d+)-[A-Za-z0-9_]{8}$")
+# A Unix socket's path is at most 104 bytes on macOS (108 on Linux), and tools make sockets
+# in TMPDIR (`tmux-<uid>/default`, `ssh-XXXXXXXXXX/agent.<pid>`): the directory leaves this
+# much room under that limit, or it goes under /tmp, whose path is short.
+SOCKET_PATH_MAX = 104
+SOCKET_ROOM = 40
+TMP_VARS = ("TMPDIR", "TMP", "TEMP")
+# Its name's length for an item and a pid of up to 8 and 7 digits (Linux's pid_max is 4194304).
+JOB_TMP_NAME_MAX = len("gonk-") + 8 + len("-p") + 7 + len("-XXXXXXXX")
+
+
+def job_tmp_bases(default: str | None = None) -> list[Path]:
+    """Where jobs' temporary directories go, in order of preference: this account's own temp
+    directory (TMPDIR, as the worker was started), when it leaves a socket room, then /tmp."""
+    own = Path(default or tempfile.gettempdir())
+    bases = []
+    if len(str(own)) + 1 + JOB_TMP_NAME_MAX + SOCKET_ROOM <= SOCKET_PATH_MAX:
+        bases.append(own)
+    short = Path("/tmp")
+    if short.is_dir() and short not in bases:
+        bases.append(short)
+    return bases or [own]
+
+
+def make_job_tmp(number: int, bases: list[Path] | None = None) -> Path:
+    """A new, empty directory of this job's own, mode 700, under the first base that takes it."""
+    error: OSError | None = None
+    for base in bases or job_tmp_bases():
+        try:
+            path = Path(tempfile.mkdtemp(prefix=f"gonk-{number}-p{os.getpid()}-", dir=base))
+        except OSError as e:
+            error = error or e
+            continue
+        os.chmod(path, stat.S_IRWXU)  # mkdtemp's 700 already; said so no umask can widen it
+        return path
+    raise error or OSError(f"no temporary directory for item {number}")
+
+
+def remove_tree(path: Path) -> None:
+    """Remove a directory whatever its files' modes: an agent's tools may leave read-only ones."""
+
+    def writable_then_retry(func, name, _exc):
+        try:
+            os.chmod(os.path.dirname(name), stat.S_IRWXU)
+            if not os.path.islink(name) and os.path.isdir(name):
+                os.chmod(name, stat.S_IRWXU)
+            func(name)
+        except FileNotFoundError:
+            pass
+
+    if path.is_symlink():
+        path.unlink()
+    elif path.exists() and sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=writable_then_retry)
+    elif path.exists():
+        shutil.rmtree(path, onerror=writable_then_retry)
+
+
+def loop_alive(pid: int) -> bool:
+    if pid == os.getpid():
+        return True
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # another account's process: alive, and its directory is not ours anyway
+    return True
+
+
+def sweep_job_tmp(bases: list[Path] | None = None, at_start: bool = True) -> list[Path]:
+    """Remove the temporary directories of jobs that no longer run: this account's, named as
+    `make_job_tmp` names them, whose worker loop is gone. At a loop's start its own pid has no
+    job yet, so a directory with that pid is an earlier loop's that had the same one. Nothing
+    else in the base is read, kept or removed: files an agent wrote straight into /tmp are the
+    operator's to review (worker/README.md, "Temporary files")."""
+    removed: list[Path] = []
+    uid = os.getuid() if hasattr(os, "getuid") else None
+    for base in bases or job_tmp_bases():
+        try:
+            entries = list(base.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            m = JOB_TMP.match(entry.name)
+            if not m:
+                continue
+            try:
+                st = entry.lstat()
+            except OSError:
+                continue
+            if not stat.S_ISDIR(st.st_mode) or (uid is not None and st.st_uid != uid):
+                continue
+            pid = int(m.group(2))
+            if (pid == os.getpid() and not at_start) or (pid != os.getpid() and loop_alive(pid)):
+                continue
+            remove_tree(entry)
+            if not entry.exists():
+                removed.append(entry)
+    return removed
+
+
 @dataclass
 class PullRequest:
     number: int
@@ -1443,6 +1553,32 @@ def deliverables_line(description: str) -> str:
     noun = "row" if len(rows) == 1 else "rows"
     each = "Done or Not applicable" if len(rows) == 1 else "each Done or Not applicable"
     return f"Deliverables: {len(rows)} {noun}, {each}"
+
+
+def item_refs(description: str, ledger: str) -> list[int]:
+    """The ledger items a description names, in order: `ledger #N`, `ledger item N`,
+    `ledger items N`, `<ledger>#N` and `default#N`, as AGENTS.md rule 6 writes them."""
+    names = "|".join(re.escape(n) for n in dict.fromkeys([ledger, "default"]) if n)
+    pattern = re.compile(
+        rf"(?:\bledger\s+(?:items?\s+)?#?|(?<![\w/#-])(?:{names})#)(\d+)\b", re.IGNORECASE
+    )
+    return list(dict.fromkeys(int(m.group(1)) for m in pattern.finditer(description or "")))
+
+
+def item_check_line(description: str, ledger: str, number: int) -> str | None:
+    """One plain line for the hand-back when a pull request's description does not name the
+    item it is evidence for (ledger item 5355): it may be another job's text. None when it
+    does. It never refuses a hand-back; the dispatcher reads it before opening the PR."""
+    named = item_refs(description, ledger)
+    if number in named:
+        return None
+    if named:
+        others = ", ".join(f"ledger #{n}" for n in named[:5])
+        return (
+            f"Item check: the pull request's description names {others}, not this item "
+            f"(ledger #{number}): it may be another job's description."
+        )
+    return f"Item check: the pull request's description does not name this item (ledger #{number})."
 
 
 class GitHub:
@@ -1886,11 +2022,17 @@ its rules hold beside these.
 3. Work only in this directory, {workdir}, on the branch {branch}, made for you from
    origin/{base}. For an existing PR rework requested by the task, use that PR's branch
    in this directory instead. Never read or write any other checkout.
+   Write every temporary file (a pull request's description, a scratch script, a log) under
+   {tmpdir}, which is $TMPDIR: it is this job's own and is removed when the job ends. Never
+   write one straight into /tmp, where another job's file of the same name may be waiting.
 4. Every change through a pull request with green CI: commit, push this branch
    (`git push -u origin {branch}`), open ONE pull request against {base} with `gh pr create`,
    or update the existing PR when the task requests a rework, without opening a new PR.
    See its CI to green, fixing what fails. NEVER merge it, never enable auto-merge, and
    never close the item: the dispatcher does both after checking your evidence.
+   Name this item in the description as `ledger #{number}`. After you post or edit the
+   description, read it back (`gh pr view <PR> --json body --jq .body`) and check it is the
+   text you wrote for this item; if it is not, edit it before you go on.
 5. The pull request is your evidence. Say in its description what you reproduced, what you
    changed and how CI proves it. When the change touches what people see, include a
    `## Accessibility` section with a Check | Result | Evidence table, one row per check.
@@ -1935,7 +2077,8 @@ a commit or a pull request, these rules win: this job changes nothing.
    checkout.
 3. Change nothing, commit nothing, push nothing, open no pull request, and file no items. The
    worker checks: a run that changed the worktree or made a commit has all its findings thrown
-   away. Build output a `.gitignore` covers is not a change.
+   away. Build output a `.gitignore` covers is not a change. Write any temporary file under
+   {tmpdir}, which is $TMPDIR and this job's own, never straight into /tmp.
 4. Write your findings to {report_file} as JSON, and nothing else there:
 
        {"findings": [{"severity": "critical|major|minor", "title": "...", "problem": "...",
@@ -2075,9 +2218,12 @@ def brief(
     job: ReviewJob | None = None,
     asks: bool = False,
     note: str = "",
+    tmpdir: Path | None = None,
 ) -> str:
     values = {
         "{display}": str(item.get("display") or f"#{item.get('number')}"),
+        "{number}": str(item.get("number")),
+        "{tmpdir}": str(tmpdir) if tmpdir else "$TMPDIR",
         "{report_file}": str(ws.report),
         "{workdir}": str(ws.path),
         "{branch}": ws.branch,
@@ -2192,6 +2338,8 @@ class Worker:
         self.ranking_seen: str | None = None
         self.ranking_changed = False
         self.parked = worker_ask.ParkStore(wc.loop_dir)
+        # Where each job's temporary directory goes, read once from the worker's own TMPDIR.
+        self.tmp_bases = job_tmp_bases()
         self.claude_projects = Path(home or Path.home()) / ".claude" / "projects"
 
     # ----------------------------------------------------------------- choosing
@@ -2565,7 +2713,7 @@ class Worker:
         beat = Heartbeat(self.ledger, number, holder, self.wc.lease, self.wc.renew_every)
         beat.start()
         try:
-            outcome = self.work_claimed(item, repo, beat)
+            outcome = self.run_claimed(item, repo, beat)
         except Exception as e:  # noqa: BLE001  (any failure after the claim hands the item back)
             beat.stop()
             what = str(e) if isinstance(e, StepFailed) else f"{type(e).__name__}: {e}"
@@ -2581,8 +2729,25 @@ class Worker:
         log(outcome.summary)
         return outcome
 
-    def work_claimed(
+    def run_claimed(
         self, item: dict, repo: Repo, beat: Heartbeat, resume: tuple | None = None
+    ) -> Outcome:
+        """The job, in a temporary directory of its own that is removed when it ends: on a
+        hand-back, a failure, a stop or a park alike (ledger item 5355). One left by a loop
+        that was killed is removed when a loop next starts (`sweep_job_tmp`)."""
+        try:
+            tmp = make_job_tmp(item["number"], self.tmp_bases)
+        except OSError as e:
+            raise StepFailed(f"the job's temporary directory could not be made: {e}") from e
+        try:
+            return self.work_claimed(item, repo, beat, resume, tmp)
+        finally:
+            remove_tree(tmp)
+            if tmp.exists():
+                log(f"{item.get('display')}: could not remove its temporary directory {tmp}")
+
+    def work_claimed(
+        self, item: dict, repo: Repo, beat: Heartbeat, resume: tuple | None, tmp: Path
     ) -> Outcome:
         number, display, holder = item["number"], item.get("display"), self.cfg.holder
         job = None
@@ -2619,6 +2784,7 @@ class Worker:
             job,
             asks=self.wc.asks and job is None,
             note=note,
+            tmpdir=tmp,
         )
         ws.prompt.write_text(text, encoding="utf-8")
         argv = agent_argv(
@@ -2632,6 +2798,7 @@ class Worker:
                 "{repo}": repo.name,
                 "{report_file}": str(ws.report),
                 "{profile}": self.wc.profile or "",
+                "{tmpdir}": str(tmp),
             },
         )
         # Claude Code and Codex are asked for their machine-readable output, which the worker
@@ -2655,8 +2822,15 @@ class Worker:
                     # or cargo configuration says: loops on one machine never share a build.
                     # The upstream guard's wrappers first on PATH (guard_env, above).
                     # The item's own repository, if outside ikigai-rs, is the one it may post to.
+                    # Its own temporary directory, under every name tools read it by, so a
+                    # file it writes there is never another job's (ledger item 5355).
                     env=guard_env(
-                        {**os.environ, "CARGO_TARGET_DIR": str(ws.path / "target")}, repo
+                        {
+                            **os.environ,
+                            "CARGO_TARGET_DIR": str(ws.path / "target"),
+                            **{name: str(tmp) for name in TMP_VARS},
+                        },
+                        repo,
                     ),
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE if seen else out,
@@ -2786,6 +2960,11 @@ class Worker:
                 if prs
                 else ["Deliverables: not read (the pull requests could not be listed)"]
                 if pr_err
+                else []
+            ),
+            *(
+                [line]
+                if prs and (line := item_check_line(prs[0].body, self.cfg.ledger, number))
                 else []
             ),
             "",
@@ -3096,7 +3275,7 @@ class Worker:
             beat = Heartbeat(self.ledger, number, holder, self.wc.lease, self.wc.renew_every)
             beat.start()
             try:
-                outcome = self.work_claimed(item, repo, beat, resume=(rec, note, same))
+                outcome = self.run_claimed(item, repo, beat, resume=(rec, note, same))
             except Exception as e:  # noqa: BLE001
                 beat.stop()
                 what = str(e) if isinstance(e, StepFailed) else f"{type(e).__name__}: {e}"
@@ -3607,6 +3786,8 @@ def cmd_run(args, make_ikigai, home) -> int:
         except gonk.ConfigError:
             repo = None
         raise gonk.refuse("worker-upstream-login-shells", repo, why)
+    for gone in sweep_job_tmp(worker.tmp_bases):
+        log(f"removed {gone}: the temporary directory of a job whose loop no longer runs")
     worker.announce()
     if args.once:
         outcome = worker.run_once()
