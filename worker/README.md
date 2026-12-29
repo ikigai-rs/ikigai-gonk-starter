@@ -1670,3 +1670,31 @@ the slot free; a later `run` resumes it once the question is answered.
 Only the machine that asked can resume. If that machine is gone, a dispatcher releases the
 claim, which withdraws the question; the loop writes the branch on the item, in a line below
 the agent's question, and the next holder can start from that branch.
+
+## Temporary files
+
+Each job gets a temporary directory of its own (ledger item 5355): on 2026-12-27 a worker
+posted, as one pull request's description, another job's description, left hours earlier as
+`/tmp/body.md`, a file every account could read and nothing removed.
+
+- **One per job.** `gonk-<item>-p<loop pid>-<random>`, made with mode 700, outside the
+  worktree (it cannot be committed), under the worker's own temporary directory (its `TMPDIR`
+  when the loop started) or, when that path is too long to leave room for a Unix socket in it
+  (104 bytes on macOS, whose per-account directory under `/var/folders` is long), under `/tmp`.
+  The agent gets it as `TMPDIR`, `TMP` and `TEMP`, and a command line as `{tmpdir}`.
+- **Removed when the job ends**, whether it is handed back, fails, runs out of budget, is
+  stopped or parks on a question. A directory whose loop was killed is removed when a loop next
+  starts on the machine: it removes only this account's directories named as above whose loop
+  process no longer runs, and logs each one.
+- **The brief says** to write every temporary file there and never straight into `/tmp`, to
+  name the item as `ledger #<N>` in the pull request's description, and to read the
+  description back after posting it.
+- **The hand-back checks** the pull request's description: when it does not name the item, or
+  names other items and not this one, the hand-back says so in one `Item check:` line, after
+  the `Deliverables:` line. It is never refused; the dispatcher reads it before opening the
+  pull request.
+- **Old files in `/tmp` are yours to review.** The worker never touches what is already in
+  `/tmp`; such files may hold text from a private repository. As the worker's account, this
+  lists the ones it owns, newest last, and removes nothing:
+
+      find /tmp/ -maxdepth 1 -type f -user "$(id -un)" -exec ls -ldtr {} +
