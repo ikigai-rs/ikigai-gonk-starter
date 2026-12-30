@@ -18,25 +18,22 @@ import time
 import unittest
 
 from support import gonk
-from test_integration import GONK, IKIGAI, ScratchGonk
+from test_integration import GONK, IKIGAI, ScratchGonk, filed_number, tool
 from worker_support import DISPATCHER, Rig, worker
-
-
-def tool(repo, *argv: str) -> tuple[int, str]:
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-        code = gonk.main(["--repo", str(repo), *argv])
-    return code, out.getvalue()
 
 
 @unittest.skipUnless(
     GONK and IKIGAI,
     "needs `ikigai-gonk` and `ikigai` on PATH to start a scratch gonk (CI has neither)",
 )
-class TheWorkerAgainstARealGonk(unittest.TestCase):
+class WorkerGonkCase(unittest.TestCase):
+    quic = False
+
     def setUp(self):
-        self.g = ScratchGonk(quic=False)
+        self.g = ScratchGonk(quic=self.quic)
         self.addCleanup(self.g.stop)
+        if self.quic:
+            self.g.add_client("dispatcher", "acme")
         self.g.start()
         self.rig = Rig(self, ledger_name="acme", target=str(self.g.socket))
         self.ikigai = gonk.Ikigai(gonk.Target(socket=str(self.g.socket)))
@@ -49,7 +46,7 @@ class TheWorkerAgainstARealGonk(unittest.TestCase):
         router over the socket, where `--as` names the author (the socket names nobody)."""
         code, out = tool(self.rig.checkout, "file", title, "--labels", labels)
         self.assertEqual(code, 0, out)
-        number = int(out.split()[0].split("#")[1])
+        number = filed_number(out)
         routing = [w for w in labels.split(",") if not w.startswith("repo:")]
         if dispatch and routing:
             code, out = tool(
@@ -70,6 +67,54 @@ class TheWorkerAgainstARealGonk(unittest.TestCase):
         self.assertIsNone(err)
         return item
 
+
+class TheQuestionLoopAgainstARealGonk(WorkerGonkCase):
+    quic = True
+
+    def test_a_question_parks_then_resumes_with_the_answer(self):
+        cfg = gonk.load(self.rig.checkout)
+        meta = self.ikigai.run(f"describe {cfg.resource('comment')}")
+        self.assertTrue(meta.ok, meta.text())
+        if not worker.worker_ask.offers(meta.out, "asks"):
+            self.skipTest("older gonk: comment Meta does not name `asks`")
+
+        n = self.file("Choose scope", "worker:w1,repo:lib")
+        self.rig.agent_flags = ["--ask", "Which scope?"]
+        self.rig.configure(asks="true")
+        outcome = self.rig.worker(self.ikigai).run_once()
+        self.assertEqual(outcome.code, worker.PARKED, outcome.summary)
+        item = self.item(n)
+        self.assertEqual(item["awaiting"], "person")
+        self.assertEqual(item["claim"]["holder"], "w1")
+        [question] = [c for c in item["comments"] if c.get("kind") == "question"]
+        self.assertEqual(question["state"], "waiting")
+        self.assertTrue(question["text"].startswith("Which scope?"))
+        epoch = item["claim"]["epoch"]
+        self.assertEqual(question["epoch"], epoch)
+
+        # A dispatch note needs an authenticated principal. The socket names nobody.
+        dispatcher = gonk.Ikigai(
+            gonk.Target(
+                quic=f"quic://127.0.0.1:{self.g.quic_port}",
+                cert_dir=str(self.g.bundle("dispatcher")),
+            )
+        )
+        answer = dispatcher.run(
+            f"sink {cfg.resource('note')} item={n} epoch={epoch} answers={question['id']}",
+            stdin="Scope A only.",
+        )
+        self.assertTrue(answer.ok, answer.text())
+        self.assertIsNone(self.item(n)["awaiting"])
+        outcome = self.rig.worker(self.ikigai).run_once()
+        self.assertEqual(outcome.code, worker.HANDED_BACK, outcome.summary)
+        self.assertEqual(outcome.number, n)
+        self.assertIn("Scope A only.", self.rig.prompt(n))
+        item = self.item(n)
+        self.assertIsNone(item["claim"])
+        self.assertEqual(item["awaiting"], "dispatcher")
+
+
+class TheWorkerAgainstARealGonk(WorkerGonkCase):
     def test_claim_renew_hand_back_and_nothing_closed(self):
         busy = self.file("Someone is on lib", "repo:lib")
         lib = self.file("Lib work", "worker:w1,repo:lib")
@@ -156,7 +201,14 @@ class TheWorkerAgainstARealGonk(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 30)
         item = self.item(n)
         self.assertEqual(item["claim"]["holder"], "someone-else")
-        self.assertTrue(any("lost its claim" in c["text"] for c in item["comments"]))
+        self.assertIn("lost its claim", outcome.summary)
+        if "epoch" in item["claim"]:
+            # A newer epoch fences even the comment about losing the claim.
+            self.assertEqual(item["claim"]["epoch"], 2)
+            self.assertIn("epoch 2", outcome.summary)
+            self.assertEqual(self.human_texts(item), [])
+        else:
+            self.assertTrue(any("lost its claim" in text for text in self.human_texts(item)))
 
     def handed_back_without_evidence(self, n: int, *says: str) -> None:
         """The item is released, still open, and carries exactly one comment: the note."""

@@ -20,7 +20,7 @@ import unittest
 from pathlib import Path
 
 from support import ROOT, gonk
-from test_integration import GONK, IKIGAI, ScratchGonk
+from test_integration import GONK, IKIGAI, ScratchGonk, filed_number, tool
 from worker_support import DISPATCHER, FakeLedger, Rig, worker
 
 CODEX = '["worker:w1", "agent:codex"]'
@@ -361,14 +361,11 @@ class TheHolderOverrideAgainstARealGonk(unittest.TestCase):
         rig = Rig(self, ledger_name="acme", target=str(g.socket))
         quietly(self)
         socket = gonk.Ikigai(gonk.Target(socket=str(g.socket)))
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):  # filed as the owner, over the socket
-            code = gonk.main(
-                ["--repo", str(rig.checkout), "file", "lib work", "--labels",
-                 "worker:w1,agent:codex,repo:lib"]
-            )  # fmt: skip
-        self.assertEqual(code, 0, out.getvalue())
-        n = int(out.getvalue().split()[0].split("#")[1])
+        code, out = tool(
+            rig.checkout, "file", "lib work", "--labels", "worker:w1,agent:codex,repo:lib"
+        )
+        self.assertEqual(code, 0, out)
+        n = filed_number(out)
         # The worker reaches gonk over QUIC with the machine's certificate; local.toml's holder
         # is the machine's, `w1`, and the loop's own is `w1-codex`.
         (rig.checkout / ".gonk" / "local.toml").write_text(
@@ -380,23 +377,23 @@ class TheHolderOverrideAgainstARealGonk(unittest.TestCase):
         # `author` shaped like a principal that is not the client's own, which is what makes a
         # dispatch's author worth checking.
         def dispatch(*extra: str) -> tuple[int, str]:
-            out = io.StringIO()
-            argv = [
-                "--repo",
-                str(rig.checkout),
-                "dispatch",
-                str(n),
-                "--labels",
-                "worker:w1,agent:codex",
-            ]
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-                return gonk.main([*argv, *extra]), out.getvalue()
+            return tool(
+                rig.checkout, "dispatch", str(n), "--labels", "worker:w1,agent:codex", *extra
+            )
 
-        code, said = dispatch("--as", "urn:iki:gonk:passkey:somebody-else")
-        self.assertNotEqual(code, 0, said)
-        self.assertIn("only the door names one", said)
-        # With no `--as` the door names the machine itself, and this loop trusts that machine.
+        # With no priority, dispatch first tries an item edit outside the worker grant.
         code, said = dispatch()
+        self.assertNotEqual(code, 0, said)
+        self.assertIn("denied: capability does not grant `urn:cap:ledger:write:*`", said)
+        self.assertIn(f"urn:iki:ledger:acme:item:{n}", said)
+
+        # Skip the edit so both calls reach the comment door.
+        other = "urn:iki:gonk:passkey:somebody-else"
+        code, said = dispatch("--keep-unprioritized", "--as", other)
+        self.assertNotEqual(code, 0, said)
+        self.assertIn(f"denied: `author={other}` refused for committer {principal}", said)
+        # With no `--as` the door names the machine itself, and this loop trusts that machine.
+        code, said = dispatch("--keep-unprioritized")
         self.assertEqual(code, 0, said)
         item, err = gonk.item_json(gonk.load(rig.checkout), socket, n)
         self.assertIsNone(err)
