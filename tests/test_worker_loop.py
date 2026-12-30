@@ -187,7 +187,27 @@ class TheLoop(unittest.TestCase):
             "| 1. One | **Skipped** | out of time |\n| 2. Two | Partial | a \\| b |\n"
             "| 3. Three | Skipped | not reproduced |\n| 4. Four | Done | ok |\n"
         )
-        self.assertEqual(self.deliverables_of(body), "Deliverables: 2 skipped, 1 partial of 4")
+        self.assertRegex(
+            self.deliverables_of(body),
+            r"^Deliverables: 2 skipped, 1 partial of 4\. It used [0-9]+ of its 60 seconds\.$",
+        )
+
+    def test_time_used_only_for_incomplete_work_under_half_the_budget(self):
+        table = "## Deliverables\n| Step | Result | Evidence |\n|---|---|---|\n| Test | {} | why |"
+        for result, elapsed, expected in (
+            ("Skipped", 305, "It used 5 of its 45 minutes."),
+            ("Partial", 1349.9, "It used 22 of its 45 minutes."),
+            ("Skipped", 1350, None),
+            ("Skipped", 1500, None),
+            ("Done", 305, None),
+            ("Unknown", 305, None),
+        ):
+            with self.subTest(result=result, elapsed=elapsed):
+                line = worker.deliverables_line(table.format(result), elapsed, 2700)
+                if expected:
+                    self.assertTrue(line.endswith(expected), line)
+                else:
+                    self.assertNotIn("It used ", line)
 
     def test_deliverables_table_without_outer_pipes(self):
         body = (

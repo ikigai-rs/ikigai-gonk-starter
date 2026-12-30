@@ -9,7 +9,9 @@ import json
 import re
 import shlex
 import unittest
+from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import patch
 
 from support import gonk, scratch_repo
 from test_gonk import run as run_gonk
@@ -119,9 +121,15 @@ class ARun(unittest.TestCase):
 
     def test_it_runs_under_the_review_preamble_at_the_head(self):
         n = self.r.job()
-        outcome = self.r.run("--report", report())
+        with patch.object(worker, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 12, 30, 12, tzinfo=UTC)
+            outcome = self.r.run("--report", report(), budget='"45m"')
         self.assertEqual(outcome.code, worker.HANDED_BACK, outcome.summary)
         prompt = self.r.rig.prompt(n)
+        self.assertIn("5. You have 45m00s", prompt)
+        self.assertIn("2026-12-30 12:00:00 UTC", prompt)
+        self.assertIn("2026-12-30 12:45:00 UTC", prompt)
+        self.assertIn("date -u", prompt)
         self.assertIn(f"Review the range {self.r.base}..{self.r.head}", prompt)
         self.assertIn(f"git diff {self.r.base}..{self.r.head}", prompt)
         self.assertIn("Change nothing, commit nothing, push nothing", prompt)
