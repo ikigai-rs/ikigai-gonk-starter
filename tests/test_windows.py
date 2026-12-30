@@ -50,7 +50,13 @@ COMMITTER = [
 
 def git(*args: str, cwd: Path) -> str:
     return subprocess.run(
-        ["git", *args], cwd=cwd, env=ISOLATED, capture_output=True, text=True, check=True
+        # A background repack after commit can remove loose objects mid-clone.
+        ["git", "-c", "maintenance.auto=false", *args],
+        cwd=cwd,
+        env=ISOLATED,
+        capture_output=True,
+        text=True,
+        check=True,
     ).stdout
 
 
@@ -58,15 +64,10 @@ def this_tree() -> list[str] | None:
     """The files of this working tree that a commit would carry: tracked, or new and not
     ignored, and present."""
     try:
-        out = subprocess.run(
-            ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-            cwd=ROOT,
-            capture_output=True,
-            check=True,
-        ).stdout
+        out = git("ls-files", "-z", "--cached", "--others", "--exclude-standard", cwd=ROOT)
     except (OSError, subprocess.CalledProcessError):
         return None
-    rels = sorted({p for p in out.decode().split("\0") if p})
+    rels = sorted({p for p in out.split("\0") if p})
     return [rel for rel in rels if (ROOT / rel).is_file() or (ROOT / rel).is_symlink()]
 
 

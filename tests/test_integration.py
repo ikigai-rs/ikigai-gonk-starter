@@ -195,6 +195,20 @@ def tool(repo: Path, *argv: str) -> tuple[int, str]:
     return code, out.getvalue()
 
 
+def filed_number(output: str) -> int:
+    """The scratch ledger's item line can follow hints on stderr."""
+    match = re.search(r"^acme#(\d+) ", output, re.MULTILINE)
+    if not match:
+        raise AssertionError(f"no acme item line in file output: {output}")
+    return int(match.group(1))
+
+
+class FiledNumber(unittest.TestCase):
+    def test_only_the_item_line_supplies_the_number(self):
+        output = "gonk.py: hint: see acme#7 for an example\nacme#12 urn:iki:ledger:acme:item:abc\n"
+        self.assertEqual(filed_number(output), 12)
+
+
 class TheBannerPort(unittest.TestCase):
     """`banner_port` reads the port gonk really bound from the startup banner (ledger 1223).
 
@@ -257,14 +271,14 @@ class AgainstARealGonk(unittest.TestCase):
 
         code, out = tool(one, "file", "Lend a book", "--priority", "1")
         self.assertEqual(code, 0, out)
-        self.assertTrue(out.startswith("acme#1 "), out)
+        self.assertEqual(filed_number(out), 1, out)
         code, out = tool(one, "init")
         self.assertIn("`acme` holds 1 item(s), 1 open", out)
 
         # Tree one claims on a one-second lease; tree two is refused while it runs.
         code, out = tool(one, "claim", "1", "--lease", "1s")
         self.assertEqual(code, 0, out)
-        self.assertIn("claimed by one until", out)
+        self.assertRegex(out, r"claimed by one(?: at epoch 1)? until")
         hook = load_hook()
         edit = {"tool_name": "Edit", "tool_input": {"file_path": str(one / "artifacts" / "x")}}
         self.assertEqual(hook.decide(edit), (0, ""))
