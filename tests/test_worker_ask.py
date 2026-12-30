@@ -9,6 +9,8 @@ import contextlib
 import io
 import json
 import unittest
+from datetime import UTC, datetime
+from unittest.mock import patch
 
 from support import ROOT
 from worker_support import DISPATCHER, FAKES, FakeLedger, Rig, git, worker
@@ -316,7 +318,17 @@ class Asking(unittest.TestCase):
         self.assertEqual(len(self.rig.worker(self.ledger).parked.all("acme")), 1)
 
     def test_a_resumed_run_has_what_is_left_of_the_claim_budget(self):
-        self.park()
+        with patch.object(worker, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 12, 30, 23, 59, 30, tzinfo=UTC)
+            self.park()
+        first = self.rig.prompt(self.n)
+        self.assertIn("6. You have 1m00s", first)
+        self.assertIn("2026-12-30 23:59:30 UTC", first)
+        self.assertIn("2026-12-31 00:00:30 UTC", first)
+        self.assertIn("date -u", first)
+        self.assertIn("before you hand back", first)
+        self.assertIn("more than a quarter", first)
+        self.assertIn("A slow test or build is no reason to stop", first)
         w = self.worker()
         [rec] = w.parked.all("acme")
         rec.used = w.wc.claim_budget - 10
@@ -331,9 +343,19 @@ class Asking(unittest.TestCase):
 
         worker.Worker.watch = spy
         self.addCleanup(setattr, worker.Worker, "watch", real)
-        self.worker().run_once()
+        with patch.object(worker, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 12, 31, 12, tzinfo=UTC)
+            self.worker().run_once()
         self.assertEqual(seen, [10])
-        self.assertIn(worker.spoken(10), self.rig.prompt(self.n))
+        prompt = self.rig.prompt(self.n)
+        self.assertIn("6. You have 0m10s", prompt)
+        self.assertIn("2026-12-31 12:00:00 UTC", prompt)
+        self.assertIn("2026-12-31 12:00:10 UTC", prompt)
+        ask = prompt.index("8. You may ask ONE question")
+        answer = prompt.index("## The answer to your question")
+        self.assertLess(prompt.index("7. Your task"), ask)
+        self.assertLess(ask, answer)
+        self.assertLess(answer, prompt.index("The item, "))
 
     def test_an_answer_with_a_code_fence_cannot_close_its_block(self):
         self.park()

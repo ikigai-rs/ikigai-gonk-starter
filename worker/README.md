@@ -1017,6 +1017,9 @@ the Pop!_OS 24.04 worker, `run --once`) showed, and what is still to try:
    event, as before. When the
    budget runs out the worker stops its whole process group (SIGTERM, then SIGKILL after
    `grace`).
+   Change and review briefs give UTC start and end times and say when to run `date -u`,
+   while hand-backs with Skipped or Partial rows show time used if the run ended before
+   half its budget elapsed.
 6. **Hand-back.** The pull requests on the branch (`gh pr list --head`), and their CI:
    `gh pr checks`, or, when the token may not read checks (a fine-grained token cannot), the
    Actions runs for the head's **full** sha (`gh run list --commit`; a short sha answers `[]`

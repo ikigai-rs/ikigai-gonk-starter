@@ -4,6 +4,14 @@ What changed for those who run this starter: its tools, its worker and its rules
 A worker runs the `tools/worker.py` of its own checkout, so an entry says which commit a worker
 needs to run to get it.
 
+## Unreleased: worker run times
+
+- **Each run gets a UTC start and deadline** (ledger item 5491). Change and review briefs
+  tell agents to check `date -u` before skipping work for lack of time and before handing
+  back. A resumed run shows only the time available under the claim cap. When a run uses
+  less than half its budget and reports Skipped or Partial work, the dispatcher sees how
+  much time it used beside the counts.
+
 ## Unreleased: questions
 
 - The worker loop parks an item whose agent asked a person a question (ledger item 5264): the

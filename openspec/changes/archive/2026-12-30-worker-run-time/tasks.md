@@ -1,0 +1,3 @@
+- [x] 1.1 Show the run window and clock instructions in both briefs (Run times in the brief)
+- [x] 1.2 Report early returns with incomplete deliverables (Time used on incomplete work)
+- [x] 1.3 Test both briefs and hand-backs, document the change and run the gates
