@@ -881,8 +881,60 @@ class Ledger:
         words += self.epoch_words(number)
         return self.written(number, self.ikigai.run(" ".join(words), stdin=text))
 
+    def notes(self, number: int, after: str | None = None):
+        """The dispatch notes to this worker's current claim on item `number`, oldest first,
+        only those after the note `after` when it is given (`item:{id}:notes`, ikigai-ledger
+        ledger #3718): a list of comment entries, or None and why it could not be read."""
+        words = [f"source {self.cfg.resource(f'item:{number}:notes')}"]
+        if after:
+            words.append(f"after={after}")
+        doc, err = self._json(" ".join([*words, "as=application/json"]))
+        if doc is None:
+            return None, err
+        notes = doc.get("notes")
+        return (notes if isinstance(notes, list) else []), None
+
+    def acknowledge(self, number: int, note: str, text: str) -> gonk.Answer:
+        """A comment acknowledging the dispatch note `note` (`comment acks=`), fenced by the
+        claim's epoch like every other write about the item."""
+        return self.comment(number, text, acks=note)
+
 
 EPOCH_NAMED = re.compile(r"\bepoch[\s=:]*(\d+)", re.IGNORECASE)
+
+# The count a renewal answers of the dispatch notes to the claim not yet acknowledged
+# (ikigai-ledger, docs/dispatch-notes.md): `#12 renewed by w1 at epoch 2 until …, 1 unread note`.
+UNREAD_NOTES = re.compile(r",\s*(\d+)\s+unread notes?\s*$")
+
+# The one dispatch note the loop acts on itself (docs/design/checkpoints.md in ikigai-ledger,
+# build item 5): it stops the agent and ends the run the normal way, releasing the item.
+RELEASE_NOTE = re.compile(r"\Acheckpoint and release\b", re.IGNORECASE)
+
+
+def unread_notes(answer: str) -> int:
+    """The unread-note count at the end of a renewal's answer. The ledger says it only while a
+    note is unread, and a host older than dispatch notes never says it: both are 0, and the
+    loop asks for notes only when the count moves above 0."""
+    match = UNREAD_NOTES.search(answer.strip())
+    return int(match.group(1)) if match else 0
+
+
+def release_note(note: dict, holder: str, epoch: int | None, routers: list[str]) -> bool:
+    """Whether `note` is a dispatch note asking this claim to checkpoint and release. It is
+    known by what the ledger recorded, never by its words alone: its kind is `note`, it was
+    admitted under a grant, it is addressed to this holder at this claim's epoch, and its
+    author is a router this worker trusts. Only then are its first words read, and they only
+    end the run: a note never widens what the worker may do."""
+    if note.get("kind") != "note" or not note.get("grant"):
+        return False
+    if epoch is not None and note.get("epoch") != epoch:
+        return False
+    to = note.get("to") or {}
+    if to.get("holder") != holder:
+        return False
+    if not by_router(note, routers):
+        return False
+    return bool(RELEASE_NOTE.match(str(note.get("text") or "").lstrip()))
 
 
 def stale_epoch(answer: gonk.Answer, mine: int | None) -> int | None:
@@ -1138,12 +1190,27 @@ class Heartbeat(threading.Thread):
     either. A definite answer that the claim is gone (another holder, no holder, closed, or
     the renewal refused) sets `lost`. A transport failure is retried at the next beat."""
 
-    def __init__(self, ledger: Ledger, number: int, holder: str, lease: str, every: int):
+    def __init__(
+        self,
+        ledger: Ledger,
+        number: int,
+        holder: str,
+        lease: str,
+        every: int,
+        routers: list[str] | None = None,
+    ):
         super().__init__(daemon=True)
         self.ledger, self.number, self.holder = ledger, number, holder
         self.lease, self.every = lease, every
+        self.routers = list(routers or [])
         self.halt = threading.Event()
         self.lost = threading.Event()
+        # A router's `checkpoint and release` note, read between renewals: the run ends the
+        # normal way and the item is released. `released_by` is the note's IRI.
+        self.release = threading.Event()
+        self.released_by = ""
+        self.unread = 0  # the unread-note count the last renewal answered
+        self.read_to: str | None = None  # the newest note read, for `after=`
         self.why = ""
         self.renewals = 0
         self.failures = 0
@@ -1176,6 +1243,7 @@ class Heartbeat(threading.Thread):
         answer = self.ledger.claim(self.number, self.holder, self.lease, renew=True)
         if answer.ok:
             self.renewals += 1
+            self.heard(unread_notes(answer.out))
             return True
         text = answer.text()
         fenced = self.ledger.fenced_why(self.number)
@@ -1188,6 +1256,47 @@ class Heartbeat(threading.Thread):
         self.failures += 1
         log(f"heartbeat: renewal of item {display} did not answer ({text}); trying again")
         return True
+
+    def heard(self, unread: int) -> None:
+        """Read the claim's dispatch notes when the renewal's count of unread ones moved, and
+        act on a router's `checkpoint and release`: acknowledge it, then end the run. Any other
+        note is left unacknowledged for the agent's next brief, which quotes it under its
+        author; the loop never acts on its words."""
+        if unread == self.unread:
+            return
+        self.unread = unread
+        if unread == 0 or self.release.is_set():
+            return
+        notes, err = self.ledger.notes(self.number, self.read_to)
+        if notes is None:
+            self.unread = 0  # read again at the next renewal that answers a count
+            log(f"heartbeat: could not read the notes on item {self.number} ({err})")
+            return
+        with self.ledger.guard:
+            epoch = self.ledger.epochs.get(self.number)
+        for note in notes:
+            iri = str(note.get("id") or "")
+            if iri:
+                self.read_to = iri
+            if self.release.is_set():
+                continue
+            if not release_note(note, self.holder, epoch, self.routers):
+                log(
+                    f"heartbeat: item {self.number}: note {iri or '(no id)'} is not a router's "
+                    "`checkpoint and release`; the loop does not act on it"
+                )
+                continue
+            said = self.ledger.acknowledge(
+                self.number,
+                iri,
+                f"gonk worker `{self.holder}` read the dispatcher's note {iri}: it stops the "
+                "agent and releases the item.",
+            )
+            if not said.ok:
+                log(f"heartbeat: could not acknowledge note {iri}: {said.text()}")
+            self.released_by = iri
+            self.release.set()
+            log(f"heartbeat: item {self.number}: note {iri} asks to checkpoint and release")
 
     def stop(self) -> None:
         self.halt.set()
@@ -2727,7 +2836,9 @@ class Worker:
             self.ledger.forget(number)
             return Outcome(NOTHING, f"backed off {display}: {problem}")
         item = fresh
-        beat = Heartbeat(self.ledger, number, holder, self.wc.lease, self.wc.renew_every)
+        beat = Heartbeat(
+            self.ledger, number, holder, self.wc.lease, self.wc.renew_every, self.wc.routers
+        )
         beat.start()
         try:
             outcome = self.run_claimed(item, repo, beat)
@@ -2935,12 +3046,12 @@ class Worker:
 
         if ended == "overrun":
             gonk.fire("worker-budget-overrun", "refusal", self.cfg.repo)
-        if ended in ("overrun", "stopped"):
-            why = (
-                f"its budget of {spoken(self.wc.budget)} ran out"
-                if ended == "overrun"
-                else "the worker was stopped"
-            )
+        if ended in ("overrun", "stopped", "released"):
+            why = {
+                "overrun": f"its budget of {spoken(self.wc.budget)} ran out",
+                "stopped": "the worker was stopped",
+                "released": released_why(beat),
+            }[ended]
             note = "\n".join(
                 [
                     f"gonk worker `{holder}` stopped the agent on {display} after {took}: {why}. "
@@ -3291,7 +3402,9 @@ class Worker:
             note = worker_ask.dispatch_note(rec, texts, answers, wait, not same, fence)
             how = f"session {rec.session}" if same else "a fresh session"
             log(f"resuming {display} after {wait}: {how}, on {rec.branch}")
-            beat = Heartbeat(self.ledger, number, holder, self.wc.lease, self.wc.renew_every)
+            beat = Heartbeat(
+                self.ledger, number, holder, self.wc.lease, self.wc.renew_every, self.wc.routers
+            )
             beat.start()
             try:
                 outcome = self.run_claimed(item, repo, beat, resume=(rec, note, same))
@@ -3353,6 +3466,8 @@ class Worker:
             return give_back(f"its budget of {spoken(self.wc.budget)} ran out")
         if ended == "stopped":
             return give_back("the worker was stopped")
+        if ended == "released":
+            return give_back(released_why(beat))
         if code != 0:
             return give_back(f"the agent failed: {ran}")
         changed = worktree_changes(ws, job)
@@ -3432,6 +3547,7 @@ class Worker:
                 pass
             for ended, why in (
                 ("lost", beat.lost.is_set()),
+                ("released", beat.release.is_set()),
                 ("overrun", time.monotonic() >= deadline),
                 ("stopped", self.shutdown.is_set()),
             ):
@@ -3709,6 +3825,11 @@ def merge_line(pr: PullRequest, exited: datetime) -> str:
         f"rules, unless someone else merged it while it ran: {pr.url}. Only the repository's "
         "branch protection can stop an agent merging; the worker cannot."
     )
+
+
+def released_why(beat: Heartbeat) -> str:
+    """Why a run a dispatch note ended was stopped: the note by its IRI, never its text."""
+    return f"the dispatcher's note {beat.released_by} asked it to checkpoint and release"
 
 
 def outcome_word(outcome: Outcome, beat: Heartbeat | None = None) -> str:

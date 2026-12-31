@@ -81,6 +81,9 @@ class FakeLedger:
         self.no_asks = False
         self.asks_in_prose = False
         self.refuse_asks = False
+        # Dispatch notes (ikigai-ledger, docs/dispatch-notes.md): `no_notes` is a host older
+        # than them, whose renewal says no count and which serves no `item:{id}:notes`.
+        self.no_notes = False
 
     # -- the test's own hands on it
     def file(
@@ -193,6 +196,37 @@ class FakeLedger:
             comment["rejects"] = rejects
         self.items[number]["comments"].append(comment)
         return iri
+
+    def send_note(
+        self, number: int, text: str, author: str = DISPATCHER, grant: str | None = None
+    ) -> str:
+        """`note item= epoch=` as ikigai-ledger writes it (docs/dispatch-notes.md): a comment of
+        kind `note`, addressed by the ledger to the current claim's holder at its epoch, under
+        the grant that admitted it. Its IRI."""
+        with self.lock:
+            item = self.items[number]
+            claim = item["claim"] or {}
+            iri = self.add_comment(number, text, author=author, status="verified")
+            item["comments"][-1].update(
+                {
+                    "kind": "note",
+                    "to": {"holder": claim.get("holder")},
+                    "epoch": claim.get("epoch"),
+                    "grant": grant or f"urn:cap:ledger:close:{self.name}",
+                }
+            )
+            return iri
+
+    def unacknowledged(self, number: int) -> list[dict]:
+        """The notes to the item's current claim that no comment acknowledges."""
+        item = self.items[number]
+        epoch = (item["claim"] or {}).get("epoch")
+        acked = {a for c in item["comments"] for a in c.get("acks", [])}
+        return [
+            c
+            for c in item["comments"]
+            if c.get("kind") == "note" and c.get("epoch") == epoch and c["id"] not in acked
+        ]
 
     def questions(self, number: int) -> list[dict]:
         return [c for c in self.items[number]["comments"] if c.get("kind") == "question"]
@@ -339,6 +373,20 @@ class FakeLedger:
                 if it["status"] == "open" and has(it, args.get("labels", ""), "")
             ]
             return gonk.Answer(0, json.dumps({"schema": 1, "items": rows, "total": len(rows)}), "")
+        if verb == "source" and name.startswith("item:") and name.endswith(":notes"):
+            if self.no_notes:
+                return gonk.Answer(1, "", f"no endpoint resolved for {resource}")
+            item = self.items.get(int(name[5 : -len(":notes")]))
+            if item is None:
+                return gonk.Answer(1, "", "no such item")
+            epoch = (item["claim"] or {}).get("epoch")
+            notes = [
+                c for c in item["comments"] if c.get("kind") == "note" and c.get("epoch") == epoch
+            ]
+            if "after" in args:
+                ids = [c["id"] for c in notes]
+                notes = notes[ids.index(args["after"]) + 1 :] if args["after"] in ids else notes
+            return gonk.Answer(0, json.dumps({"schema": 1, "notes": notes}), "")
         if verb == "source" and name.startswith("item:"):
             reference = name[5:]
             if reference.startswith("gh:"):
@@ -410,7 +458,11 @@ class FakeLedger:
                 at = f" at epoch {epoch}"
             item["claim"] = claim
             verb_done = "renewed" if renew else "claimed"
-            return gonk.Answer(0, f"{display} {verb_done} by {holder}{at} until {expires}\n", "")
+            unread = len(self.unacknowledged(item["number"])) if renew and not self.no_notes else 0
+            tail = f", {unread} unread note{'s' if unread != 1 else ''}" if unread else ""
+            return gonk.Answer(
+                0, f"{display} {verb_done} by {holder}{at} until {expires}{tail}\n", ""
+            )
         if verb == "delete" and name == "claim":
             # No note, whatever is piped: the cli gives a batch's stdin only to a content-less
             # SINK, never to a DELETE, so gonk's ledger never sees one (ledger item 1229). An
@@ -462,6 +514,13 @@ class FakeLedger:
                 )
             else:
                 self.add_comment(item["number"], stdin.strip(), author=args.get("author", "fake"))
+            if "acks" in args and not self.no_notes:
+                # `acks=` names only a note to this claim, and needs the epoch.
+                notes = [c["id"] for c in self.unacknowledged(item["number"])]
+                if "epoch" not in args or args["acks"] not in notes:
+                    item["comments"].pop()
+                    return gonk.Answer(1, "", "invalid argument `acks`")
+                item["comments"][-1]["acks"] = [args["acks"]]
             # The hand-back is the item's state (ledger 0.8.0, ledger item 1199), set or
             # cleared in the same write as the comment. A ledger older than 0.8.0 does not
             # know the argument: it writes the comment and touches no state (the `served`

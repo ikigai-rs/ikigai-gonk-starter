@@ -1674,6 +1674,23 @@ Only the machine that asked can resume. If that machine is gone, a dispatcher re
 claim, which withdraws the question; the loop writes the branch on the item, in a line below
 the agent's question, and the next holder can start from that branch.
 
+## Dispatch notes while the agent runs
+
+A dispatcher speaks to a running worker through a **dispatch note** (ikigai-ledger,
+`docs/dispatch-notes.md`): a comment the ledger records as `kind: note`, with the grant that
+admitted it and the claim (holder and epoch) it is addressed to. Each renewal of the lease
+answers how many of the claim's notes are unacknowledged (`, 1 unread note`). When that count
+moves, the heartbeat reads `item:{id}:notes`, after the newest note it already read.
+
+The loop acts on one note only: a note to this holder at this claim's epoch, admitted under a
+grant, by a principal in `routers`, whose text starts `checkpoint and release` (the planned
+move of the checkpoint design, case B). It then acknowledges the note
+(`comment acks=<note> epoch=<n>`), stops the agent as a stop does, comments why, naming the note
+by its IRI, and releases the item. Nothing else in a note is read or obeyed: a note never widens
+the worker's grant or its rules, other notes are left unacknowledged, and their words reach an
+agent only in a later brief, quoted under their author as every comment is. A host older than
+dispatch notes never says a count, and the loop never asks it for notes.
+
 ## Temporary files
 
 Each job gets a temporary directory of its own (ledger item 5355): on 2026-12-27 a worker

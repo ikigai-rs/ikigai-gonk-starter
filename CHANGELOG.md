@@ -4,6 +4,20 @@ What changed for those who run this starter: its tools, its worker and its rules
 A worker runs the `tools/worker.py` of its own checkout, so an entry says which commit a worker
 needs to run to get it.
 
+## Unreleased: dispatch notes mid-run
+
+- **The worker loop reads its item's dispatch notes while the agent runs** (ledger item 5460,
+  build item 5 of the checkpoint design in ikigai-ledger's `docs/design/checkpoints.md`). When a
+  renewal's answer ends `, N unread note(s)` with a count that moved, the heartbeat reads
+  `item:{id}:notes` (with `after=` the newest it read). A note it acts on is a `kind: note`
+  entry with a recorded grant, addressed to this holder at this claim's epoch, by a router in
+  `routers`, whose text starts `checkpoint and release`. The loop acknowledges it
+  (`comment acks=<note> epoch=<n>`), stops the agent, and ends the run as a stop does: one
+  comment naming the note by its IRI (never repeating its words), then the release. Every other
+  note is left unacknowledged and unread by the loop; its words reach the agent only in a later
+  brief, quoted under its author. A host older than dispatch notes says no count, and is never
+  asked for notes. Run this commit's `tools/worker.py` to get it.
+
 ## Unreleased: worker run times
 
 - **Each run gets a UTC start and deadline** (ledger item 5491). Change and review briefs

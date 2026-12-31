@@ -128,3 +128,20 @@ New sentences, each said in words, never by color or a sign alone:
 | "parked <item> is answered; repo:<name> is busy here, so it waits for the next poll" | `test_a_busy_repository_does_not_stop_the_loop` |
 
 Screen reader check of the log text: Blocked (no screen reader was run on this change).
+
+## Dispatch notes mid-run (ledger item 5460)
+
+New sentences, each said in words, never by color or a sign alone. None repeats a note's
+text: a note is named by its IRI, so another's words are never shown unquoted.
+
+| Sentence | Test |
+| --- | --- |
+| "gonk worker `<holder>` read the dispatcher's note <IRI>: it stops the agent and releases the item." | `tests/test_worker_notes.py` `test_a_checkpoint_and_release_note_mid_run_ends_the_run_and_is_acknowledged` |
+| "gonk worker `<holder>` stopped the agent on <item> after <time>: the dispatcher's note <IRI> asked it to checkpoint and release. It hands the item back without evidence; …" | `test_a_checkpoint_and_release_note_mid_run_ends_the_run_and_is_acknowledged` |
+| "heartbeat: item <n>: note <IRI> asks to checkpoint and release" (log) | `test_a_checkpoint_and_release_note_mid_run_ends_the_run_and_is_acknowledged` |
+| "heartbeat: item <n>: note <IRI> is not a router's `checkpoint and release`; the loop does not act on it" (log) | `test_any_other_note_is_left_for_the_next_brief_and_not_acknowledged`, `test_a_note_from_someone_who_is_not_a_router_does_not_end_the_run` |
+| "heartbeat: could not read the notes on item <n> (<why>)" (log) | Not exercised by a test: no fixture refuses the notes read once the count is said. |
+
+Plain-words check of these sentences: Pass (`python3 -m unittest test_worker_notes`, run in
+`tests/`, Python 3.15.2, 2026-12-31; the code writes no color or cursor control). Screen reader
+check of the log and comment text: Blocked (no screen reader was run on this change).
