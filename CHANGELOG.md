@@ -4,6 +4,25 @@ What changed for those who run this starter: its tools, its worker and its rules
 A worker runs the `tools/worker.py` of its own checkout, so an entry says which commit a worker
 needs to run to get it.
 
+## Unreleased: the dispatcher's notes first in a brief
+
+- **A worker's brief keeps the dispatcher's notes before it makes room for other comments**
+  (ledger item 5706). Before, only the newest dispatch's notes were sure to be kept; an older
+  note by the dispatcher (say, "do not touch this file") shared one budget with everyone's
+  comments, and four 2,000-character comments by others, or 20 short ones, pushed it out. Now
+  every note by a router is chosen first, newest first, within its own budget of 10 notes and
+  32,000 characters; the newest dispatch's note and the one just before it are always kept
+  whole, as before. Comments by others fill only what is left of the 20 comments and 8,000
+  characters, and never displace a note. The old `[... earlier comments truncated ...]` line is
+  replaced by two sentences: one saying how many comments by others were left out, and one,
+  with the dispatcher's notes, saying how many notes were left out and to read them on the
+  item. Authors are quoted cut at 120 characters and times at 40, and the whole section is at
+  most 144,080 characters (`MAX_BRIEF_SECTION`).
+- **What an operator does:** pull this commit on each worker machine and restart the worker
+  loop (`tools/worker.py`). The brief is built fresh for each item, so nothing an older version
+  left needs changing: kept worktrees, logs and state files are read as before, and an item
+  already running keeps the brief it started with until its next run.
+
 ## Unreleased: worker state writes
 
 - **Keep worker state readable during writes** (ledger item 5528). Attempts and notices now
