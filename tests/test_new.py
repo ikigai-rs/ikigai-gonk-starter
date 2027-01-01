@@ -69,6 +69,7 @@ class Generate(unittest.TestCase):
         )
         for rel in [
             "tools/worker.py",
+            "tools/worker_atomic.py",
             "tools/worker_repos.py",
             "tools/review_findings.py",
             "worker/worker.sample.toml",

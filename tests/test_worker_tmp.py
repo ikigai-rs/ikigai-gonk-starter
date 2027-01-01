@@ -40,8 +40,8 @@ class Jobs(unittest.TestCase):
         self.addCleanup(quiet.__exit__, None, None, None)
 
     def make_worker(self, **config) -> worker.Worker:
-        self.rig.configure(**config)
-        w = self.rig.worker(self.ledger)
+        path = self.rig.configure(**config)
+        w = self.rig.worker(self.ledger, path)
         w.tmp_bases = [self.base]
         return w
 
@@ -61,7 +61,13 @@ class Jobs(unittest.TestCase):
             self.rig.gh_state.write_text(json.dumps({"slug": f"acme/{repo}"}))
             text = f"The description of ledger #{n}, from job {name} in {repo}.\n"
             self.rig.agent_flags = ["--sleep", "1", "--tmp-body", text]
-            workers[n] = self.make_worker(labels=json.dumps([f"worker:{name}"]), holder=f'"{name}"')
+            workers[n] = self.make_worker(
+                file=f"worker-{name}.toml",
+                labels=json.dumps([f"worker:{name}"]),
+                holder=f'"{name}"',
+            )
+
+        self.assertNotEqual(workers[a].wc.loop_dir, workers[b].wc.loop_dir)
 
         def run(n):
             outcomes[n] = workers[n].run_once()
@@ -73,6 +79,7 @@ class Jobs(unittest.TestCase):
             t.join()
         for n in (a, b):
             self.assertEqual(outcomes[n].code, worker.HANDED_BACK, outcomes[n].summary)
+            self.assertIsNotNone(workers[n].attempts.seen("acme", n))
         # The two runs overlapped: each started before the other finished.
         started = {n: float((self.rig.record / f"started-{n}").read_text()) for n in (a, b)}
         finished = {n: float((self.rig.record / f"finished-{n}").read_text()) for n in (a, b)}
