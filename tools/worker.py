@@ -136,6 +136,7 @@ import worker_ask  # noqa: E402
 import worker_onboard  # noqa: E402
 import worker_session  # noqa: E402
 import worker_usage  # noqa: E402
+from worker_atomic import write_atomically  # noqa: E402
 
 # --------------------------------------------------------------------------- durations
 
@@ -1103,13 +1104,13 @@ class Attempts:
             "at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
         }
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(table, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        write_atomically(self.path, json.dumps(table, indent=2, sort_keys=True) + "\n")
 
     def forget(self, ledger: str, number: int) -> bool:
         table = self.read()
         if table.pop(f"{ledger}#{number}", None) is None:
             return False
-        self.path.write_text(json.dumps(table, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        write_atomically(self.path, json.dumps(table, indent=2, sort_keys=True) + "\n")
         return True
 
 
@@ -1132,7 +1133,7 @@ class Notices:
 
     def write(self, doc: dict) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        write_atomically(self.path, json.dumps(doc, indent=2, sort_keys=True) + "\n")
 
     def said(self, ledger: str, number: int, key: str) -> bool:
         return key in self.read().get("items", {}).get(f"{ledger}#{number}", [])

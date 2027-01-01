@@ -532,7 +532,10 @@ nothing that must be attributed.
 A worker machine with several agents (Claude Code, Codex and Hermes, say) runs **one loop per
 agent**, so the dispatcher can route each item to the agent that suits it. It labels the item
 `worker:<name>` AND `agent:<agent>`, and only the loop whose configuration names both takes it.
-Every loop runs from the one checkout, `~/gonk-worker`, under the one account.
+Every loop runs from the one checkout, `~/gonk-worker`, under the one account. When running
+more than one loop from a checkout, give every loop a distinct name using its own
+`worker-<name>.toml` configuration. Two loops using the same name (including the unnamed
+`worker.toml`) share state and can overwrite each other's attempts and notices.
 
     python3 tools/worker.py init-agents --name <worker name> --agents claude,codex,hermes
     # Set routers in each configuration, above: from the sample, plan refuses its placeholder.
