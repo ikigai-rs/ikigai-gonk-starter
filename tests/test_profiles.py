@@ -34,6 +34,7 @@ SECTIONS = ROOT / "profiles" / "sections"
 OWN_FILES = {
     "workers": [
         "tools/worker.py",
+        "tools/worker_atomic.py",
         "tools/worker_repos.py",
         "worker/worker.sample.toml",
         "worker/units/gonk-worker.service",

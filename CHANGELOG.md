@@ -4,6 +4,13 @@ What changed for those who run this starter: its tools, its worker and its rules
 A worker runs the `tools/worker.py` of its own checkout, so an entry says which commit a worker
 needs to run to get it.
 
+## Unreleased: worker state writes
+
+- **Keep worker state readable during writes** (ledger item 5528). Attempts and notices now
+  replace their JSON files atomically, including when created; concurrent loops must use
+  distinct `worker-<name>.toml` names so their records do not overwrite one another. Update
+  and restart each loop; existing state files need no migration.
+
 ## Unreleased: dispatch notes mid-run
 
 - **The worker loop reads its item's dispatch notes while the agent runs** (ledger item 5460,

@@ -37,7 +37,6 @@ import argparse
 import difflib
 import fnmatch
 import json
-import os
 import re
 import shlex
 import subprocess
@@ -47,6 +46,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from worker_atomic import write_atomically  # noqa: E402
 
 import worker  # noqa: E402  (beside this file; the path above makes it importable)
 
@@ -172,18 +173,6 @@ def enrolled_text(path: Path, text: str, owner: str, take: list[dict]) -> tuple[
     return new, added
 
 
-def write_atomically(path: Path, text: str) -> None:
-    mode = path.stat().st_mode & 0o7777
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    try:
-        tmp.write_text(text, encoding="utf-8")
-        os.chmod(tmp, mode)
-        os.replace(tmp, path)
-    except OSError as e:
-        tmp.unlink(missing_ok=True)
-        raise Failed(f"{path}: could not write: {e}") from e
-
-
 def configurations(repo: Path, named: list[str]) -> list[Path]:
     if named:
         paths = [Path(p).resolve() for p in named]
@@ -299,7 +288,10 @@ def main(argv: list[str] | None = None) -> int:
                     )
                     print(f"would  {shown}: add {len(added)}: {', '.join(added)}")
                 else:
-                    write_atomically(path, new)
+                    try:
+                        write_atomically(path, new)
+                    except OSError as e:
+                        raise Failed(f"{path}: could not write: {e}") from e
                     print(f"added  {shown}: {len(added)}: {', '.join(added)}")
                 texts[path] = new
         if not args.check_push:
