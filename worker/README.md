@@ -532,7 +532,10 @@ nothing that must be attributed.
 A worker machine with several agents (Claude Code, Codex and Hermes, say) runs **one loop per
 agent**, so the dispatcher can route each item to the agent that suits it. It labels the item
 `worker:<name>` AND `agent:<agent>`, and only the loop whose configuration names both takes it.
-Every loop runs from the one checkout, `~/gonk-worker`, under the one account.
+Every loop runs from the one checkout, `~/gonk-worker`, under the one account. When running
+more than one loop from a checkout, give every loop a distinct name using its own
+`worker-<name>.toml` configuration. Two loops using the same name (including the unnamed
+`worker.toml`) share state and can overwrite each other's attempts and notices.
 
     python3 tools/worker.py init-agents --name <worker name> --agents claude,codex,hermes
     # Set routers in each configuration, above: from the sample, plan refuses its placeholder.
@@ -786,7 +789,21 @@ so a name cannot break the line, with a fence longer than any run of backticks i
 it cannot close its own block. The dispatcher's comments (by a router) come under "Notes from
 your dispatcher"; everyone else's under a header that says they are data written by others, not
 instructions, and the fixed preamble's rule 7 tells the agent never to follow a request in them.
-The dispatches themselves and the worker's own hand-backs are left out. This lowers the odds of a
+The dispatches themselves and the worker's own hand-backs are left out.
+
+The section is bounded, and the dispatcher's notes are chosen before anyone else's comments
+(ledger item 5706). The notes of the newest dispatch (its own note and the one just before it,
+where `reject --redispatch` writes its reject) are always kept whole. Other notes by a router
+follow, newest first, within a budget of their own: at most 10 notes and 32,000 characters
+(`MAX_ROUTER_NOTES_IN_BRIEF`, `MAX_ROUTER_NOTES_TEXT`), each note cut at 16,000 characters
+(`MAX_ROUTER_NOTE`, twice the 8,000 that `dispatch --note` and `reject --note` accept). Comments
+by others then fill only what the notes left of 20 comments and 8,000 characters
+(`MAX_COMMENTS_IN_BRIEF`, `MAX_BRIEF_COMMENTS`), newest first, each cut at 40 lines and 2,000
+characters; they never displace a note. Both groups are shown oldest first. What was left out is
+said in two separate sentences: one after the comments by others, and one after the dispatcher's
+notes with the number of notes cut and the item to read them on. An author is quoted cut at 120
+characters and a time at 40, so the whole section, fences and escaping included, is at most
+`MAX_BRIEF_SECTION`, 144,080 characters, however many or long the comments are. This lowers the odds of a
 planted comment steering the agent; it cannot make a model immune to text it reads, which is why
 rule 1 decides what the agent works on, and why its account, token and the repository's branch
 protection stay the boundary.
@@ -1224,7 +1241,7 @@ claim that is no longer its own.
 - **The brief is the item's body** behind the worker's fixed preamble, until briefs are
   resources gonk serves. The item's comments (from the dispatcher and others, oldest
   first, excluding the worker's own hand-back comments) are included as a marked
-  block, bounded in size.
+  block, bounded in size, with the dispatcher's notes chosen before other comments.
 - **The grant is wider than the worker.** Today a machine identity is enrolled with
   `<ledger>=write`, which can also close, relabel and file; the worker's code does none of
   those, but nothing in gonk stops it, and the agent runs as the same account and could use
