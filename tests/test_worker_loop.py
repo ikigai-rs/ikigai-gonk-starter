@@ -24,6 +24,44 @@ def evidence_comments(item: dict) -> list[str]:
     return [c["text"] for c in item["comments"] if c["text"].startswith("Evidence:")]
 
 
+class RedispatchBrief(unittest.TestCase):
+    def test_long_reject_before_dispatch_arrives_whole(self):
+        note = "r" * 7950
+        dispatch = gonk.dispatch_text(
+            ["worker:w1", "repo:lib"], "Title", "Body", gonk.REDISPATCH_NOTE
+        )
+        item = {
+            "comments": [
+                {"author": DISPATCHER, "time": "1", "text": note},
+                {"author": DISPATCHER, "time": "2", "text": dispatch},
+            ]
+        }
+        self.assertIn(note, worker.brief_comments(item, [DISPATCHER]))
+
+    def test_boundaries_and_custom_dispatch_note(self):
+        for length in (gonk.MAX_NOTE, gonk.MAX_NOTE + 1):
+            for dispatch_note in (gonk.REDISPATCH_NOTE, "d" * 500):
+                with self.subTest(length=length, dispatch_length=len(dispatch_note)):
+                    note = "r" * length
+                    dispatch = gonk.dispatch_text(
+                        ["worker:w1", "repo:lib"], "Title", "Body", dispatch_note
+                    )
+                    item = {
+                        "comments": [
+                            {"author": DISPATCHER, "time": "0", "text": "old" * 3000},
+                            {"author": DISPATCHER, "time": "1", "text": note},
+                            {"author": DISPATCHER, "time": "2", "text": dispatch},
+                        ]
+                    }
+                    brief = worker.brief_comments(item, [DISPATCHER])
+                    self.assertIn(note, brief)
+                    self.assertIn(dispatch_note, brief)
+                    self.assertIn("[... earlier comments truncated ...]", brief)
+
+    def test_note_limit_matches_worker_budget(self):
+        self.assertEqual(gonk.MAX_NOTE, worker.MAX_BRIEF_COMMENTS)
+
+
 class Durations(unittest.TestCase):
     def test_the_lease_forms_are_seconds(self):
         for text, want in [("90s", 90), ("30m", 1800), ("2h", 7200), ("1d", 86400)]:

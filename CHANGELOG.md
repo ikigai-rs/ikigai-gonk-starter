@@ -49,6 +49,12 @@ needs to run to get it.
 
 Additive: nothing that worked before changes.
 
+- **Keep reject notes with their redispatch** (ledger item 4805). A worker running this
+  version carries the trusted comment immediately before the newest dispatch whole, including
+  a maximum-length reject note alongside a custom dispatch note. Update and restart workers:
+  a new dispatcher paired with an older worker can still lose long notes; keep reject notes to
+  7,800 characters with that mixed pair.
+
 - **A temporary directory per job** (ledger item 5355). A worker posted another job's pull
   request description, left as `/tmp/body.md`. Each job now runs with a directory of its own
   (mode 700, outside the worktree, `gonk-<item>-p<loop pid>-<random>`) as `TMPDIR`, `TMP` and
