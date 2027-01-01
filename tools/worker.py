@@ -27,8 +27,9 @@ What it does with one item, in order:
 2. Claim it with a lease, then renew the lease while it works (the heartbeat). A renewal that
    finds the item held by someone else, released, or closed, or that the ledger refuses, means
    the claim is lost: the agent is stopped and the loss is reported, and nothing is released.
-3. A fresh worktree branched from `origin/<base>` under the work root (default `~/work`, which
-   must be under this account's own home), `<work root>/<repo>/item-<N>`.
+3. A fresh full clone, on a new branch from `origin/<base>`, under the work root (default
+   `~/work`, which must be under this account's own home), `<work root>/<repo>/item-<N>`: never
+   a clone an earlier item had, and the loop's own git runs no hooks (ledger item 5705).
 4. The agent, from the configured command template, with the item as its brief behind a fixed
    preamble; stopped when the wall-clock budget runs out. The title and body are the task (the
    dispatch pinned them); the comments follow as quoted blocks, each under its author, and
@@ -1307,8 +1308,27 @@ class Heartbeat(threading.Thread):
 # --------------------------------------------------------------------------- git and gh
 
 
-def git(*argv: str, cwd: Path | None = None) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", *argv], cwd=cwd, capture_output=True, text=True)
+# The loop's own git never runs a hook or an fsmonitor, whatever the configuration says (ledger
+# item 5705): a `-c` outranks every configuration file, and `git clone` does not keep it in the
+# clone it makes. Nor does it ever ask for a password on a terminal nobody is at.
+GIT_OFF = ("-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false")
+
+
+def git(
+    *argv: str,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+    timeout: float | None = None,
+) -> subprocess.CompletedProcess:
+    env = {**(os.environ if env is None else env), "GIT_TERMINAL_PROMPT": "0"}
+    return subprocess.run(
+        ["git", *GIT_OFF, *argv],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=timeout,
+    )
 
 
 class StepFailed(Exception):
@@ -1324,7 +1344,6 @@ def must(done: subprocess.CompletedProcess, what: str) -> str:
 @dataclass
 class Workspace:
     path: Path
-    source: Path
     branch: str
     log: Path
     prompt: Path
@@ -1333,20 +1352,55 @@ class Workspace:
     question: Path | None = None  # where the agent writes a question for a person
 
 
-def resolve_commit(source: Path, name: str) -> str | None:
-    """The full sha of the commit `name` means in the clone at `source`, or None. A branch's
-    name means the remote's: the clone's local branches are never updated. A sha that no branch
-    reaches (a pull request's head, say) is asked for by name."""
+def resolve_commit(clone: Path, name: str) -> str | None:
+    """The full sha of the commit `name` means in the clone at `clone`, or None. A branch's
+    name means the remote's. A sha that no branch reaches (a pull request's head, say) is asked
+    for by name. Only for a clone no agent has had yet."""
 
     def verify(rev: str) -> str | None:
-        done = git("rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}", cwd=source)
+        done = git("rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}", cwd=clone)
         return done.stdout.strip() if done.returncode == 0 else None
 
     found = verify(f"refs/remotes/origin/{name}") or verify(name)
     if found is None and SHA_SHAPE.match(name):
-        git("fetch", "--quiet", "origin", name, cwd=source)
+        git("fetch", "--quiet", "origin", name, cwd=clone)
         found = verify(name)
     return found
+
+
+# The one clone per repository an older version kept (`<root>/<repo>/.source`, ledger item 5705):
+# it is never fetched, cloned from or given a worktree again. Only a worktree that still hangs
+# from it is removed through it, once, so that its branch and administrative files go too.
+LEGACY_SOURCE = ".source"
+
+
+def is_legacy_worktree(tree: Path) -> bool:
+    """A worktree an older version added from `.source` (its `.git` is a file), not a clone."""
+    return (tree / ".git").is_file() and not (tree / ".git").is_symlink()
+
+
+def is_kept_tree(tree: Path) -> bool:
+    """A clone this version made, or a worktree of `.source` an older one did."""
+    dot = tree / ".git"
+    return not dot.is_symlink() and (dot.is_dir() or dot.is_file())
+
+
+def tree_branch(tree: Path) -> str:
+    """The branch checked out in `tree`, read from its HEAD file, not by running git in a
+    directory an agent has had. "" when it cannot be read or HEAD is detached."""
+    dot = tree / ".git"
+    try:
+        if dot.is_file():
+            line = dot.read_text(encoding="utf-8").strip()
+            if not line.startswith("gitdir:"):
+                return ""
+            gitdir = Path(line[len("gitdir:") :].strip())
+            dot = gitdir if gitdir.is_absolute() else tree / gitdir
+        head = (dot / "HEAD").read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+    prefix = "ref: refs/heads/"
+    return head[len(prefix) :] if head.startswith(prefix) else ""
 
 
 def make_workspace(
@@ -1357,28 +1411,15 @@ def make_workspace(
     branch: str | None = None,
     at: Path | None = None,
 ) -> Workspace:
-    """A fresh worktree of `origin/<base>`, or of the commit `start` names (a review job's head),
-    at `<root>/<repo>/item-<N>`, from one clone per repository (`.source`, fetched before each
-    item). A directory left by an earlier run is never reused or removed: the next free
-    `item-<N>.<k>` is taken instead."""
+    """A fresh full clone of the configured remote on a new branch from `origin/<base>`, or at
+    the commit `start` names (a review job's head), or on a parked item's pushed `branch`, at
+    `<root>/<repo>/item-<N>` (ledger item 5705). Never a clone an earlier agent had: it can
+    leave hooks and configuration (a filter a checkout runs, a fetch refspec, a moved remote
+    branch) in a `.git`, and disabling them one by one would not reach them all. No worktree,
+    no shared object store, no `--reference` and no partial clone. A directory left by an
+    earlier run is never reused or removed: the next free `item-<N>.<k>` is taken instead."""
     home = root / repo.name
     home.mkdir(parents=True, exist_ok=True)
-    source = home / ".source"
-    if not (source / ".git").exists():
-        must(git("clone", "--no-checkout", "--quiet", repo.remote, str(source)), "git clone")
-    else:
-        url = git("remote", "get-url", "origin", cwd=source).stdout.strip()
-        if url != repo.remote:
-            raise StepFailed(
-                f"{source} is a clone of {url}, and the configuration says {repo.remote}: "
-                "move it aside, and the next item clones afresh"
-            )
-    must(git("fetch", "--prune", "--quiet", "origin", cwd=source), "git fetch")
-    commit = f"origin/{repo.base}"
-    if start is not None:
-        commit = resolve_commit(source, start)
-        if commit is None:
-            raise StepFailed(f"its revision {start} is not a commit of {repo.remote}")
     name, k = f"item-{number}", 1
     while (home / name).exists():
         k += 1
@@ -1386,31 +1427,33 @@ def make_workspace(
     if branch is not None and at is not None and at.parent == home:
         if at.exists():
             # Left by a loop stopped while parking: its work was pushed before the record was
-            # written, so the worktree is removed and the branch checked out again from there.
-            git("worktree", "remove", "--force", str(at), cwd=source)
+            # written, so the tree is removed and the branch checked out again from there.
+            remove_item_tree(at)
         if not at.exists():
             name = at.name  # a parked item comes back where it ran: its session knows that path
     path = home / name
-    if branch is not None:
-        # A parked item's pushed branch, checked out again under its own name.
-        found = resolve_commit(source, branch)
-        if found is None:
-            raise StepFailed(f"its branch {branch} is not on {repo.remote}")
-        git("worktree", "prune", cwd=source)
-        must(
-            git("worktree", "add", "--quiet", "-B", branch, str(path), found, cwd=source),
-            "git worktree add",
-        )
-    else:
-        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
-        branch = f"worker/{name}-{stamp}"  # the directory's name: two runs in one second differ
-        must(
-            git("worktree", "add", "--quiet", "-b", branch, str(path), commit, cwd=source),
-            "git worktree add",
-        )
+    must(git("clone", "--no-checkout", "--quiet", repo.remote, str(path)), "git clone")
+    try:
+        if branch is not None:
+            # A parked item's pushed branch, checked out again under its own name.
+            found = resolve_commit(path, branch)
+            if found is None:
+                raise StepFailed(f"its branch {branch} is not on {repo.remote}")
+            must(git("checkout", "--quiet", "-B", branch, found, cwd=path), "git checkout")
+        else:
+            commit = f"origin/{repo.base}"
+            if start is not None:
+                commit = resolve_commit(path, start)
+                if commit is None:
+                    raise StepFailed(f"its revision {start} is not a commit of {repo.remote}")
+            stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
+            branch = f"worker/{name}-{stamp}"  # the directory's name: two runs in one second differ
+            must(git("checkout", "--quiet", "-b", branch, commit, cwd=path), "git checkout")
+    except StepFailed:
+        shutil.rmtree(path, ignore_errors=True)
+        raise
     return Workspace(
         path=path,
-        source=source,
         branch=branch,
         log=home / f"{name}.log",
         prompt=home / f"{name}.prompt.md",
@@ -1420,18 +1463,26 @@ def make_workspace(
     )
 
 
-def remove_worktree(tree: Path, branch: str, source: Path) -> None:
-    """The worktree and its local branch; a pushed branch stays on GitHub."""
-    git("worktree", "remove", "--force", str(tree), cwd=source)
-    if tree.exists():
-        shutil.rmtree(tree)
-    git("worktree", "prune", cwd=source)
-    if branch and branch != "HEAD":
-        git("branch", "-D", branch, cwd=source)
+def remove_item_tree(tree: Path) -> None:
+    """An item's clone, with no git run in it: an agent has had its `.git`. A pushed branch
+    stays on GitHub. A worktree an older version added from `.source` is removed through
+    `.source` instead, with its local branch, so nothing hangs from `.source` after."""
+    if is_legacy_worktree(tree):
+        source = tree.parent / LEGACY_SOURCE
+        branch = tree_branch(tree)
+        if (source / ".git").is_dir():
+            git("worktree", "remove", "--force", str(tree), cwd=source)
+        remove_tree(tree)
+        if (source / ".git").is_dir():
+            git("worktree", "prune", cwd=source)
+            if branch:
+                git("branch", "-D", branch, cwd=source)
+        return
+    remove_tree(tree)
 
 
 def remove_workspace(ws: Workspace) -> None:
-    remove_worktree(ws.path, ws.branch, ws.source)
+    remove_item_tree(ws.path)
     for leftover in (ws.prompt, ws.report, ws.holder, ws.question):
         if leftover is None:
             continue
@@ -1980,7 +2031,7 @@ def kept_trees(home: Path) -> list[Path]:
         if TREE_NAME.match(tree.name)
         and tree.is_dir()
         and not tree.is_symlink()
-        and (tree / ".git").is_file()
+        and is_kept_tree(tree)
     ]
 
 
@@ -2036,11 +2087,11 @@ def prune_repo(home: Path, older_than: int, open_pr, now: float) -> list[Path]:
         tree = home / name
         where = f"{home.name}/{name}"
         if tree.is_dir() and not tree.is_symlink():
-            if not (tree / ".git").is_file():
-                log(f"prune: keeping {tree}: not a worktree")
+            if not is_kept_tree(tree):
+                log(f"prune: keeping {tree}: not a clone or worktree")
                 continue
-            branch = git("rev-parse", "--abbrev-ref", "HEAD", cwd=tree).stdout.strip()
-            if not branch or branch == "HEAD":
+            branch = tree_branch(tree)
+            if not branch:
                 log(f"prune: keeping {tree}: its branch could not be read")
                 continue
             answer = open_pr(home.name, branch)
@@ -2050,7 +2101,7 @@ def prune_repo(home: Path, older_than: int, open_pr, now: float) -> list[Path]:
             if isinstance(answer, str):
                 log(f"prune: keeping {tree}: whether {branch} has an open PR is unknown: {answer}")
                 continue
-            remove_worktree(tree, branch, home / ".source")
+            remove_item_tree(tree)
             where += f" (branch {branch})"
         for e in entries:
             if e != tree:
@@ -2085,8 +2136,8 @@ def review_job(item: dict, ws: Workspace) -> ReviewJob:
     head = must(git("rev-parse", "HEAD", cwd=ws.path), "reading the head").strip()
     for word in RANGE_WORD.findall(item.get("body") or ""):
         base, dots, end = word.rstrip(".").partition("..")
-        if dots and REVISION_SHAPE.match(end) and resolve_commit(ws.source, end) == head:
-            found = resolve_commit(ws.source, base)
+        if dots and REVISION_SHAPE.match(end) and resolve_commit(ws.path, end) == head:
+            found = resolve_commit(ws.path, base)
             if found:
                 return ReviewJob(found, head)
     raise StepFailed(
@@ -2113,7 +2164,7 @@ def worktree_changes(ws: Workspace, job: ReviewJob) -> str | None:
     head = git("rev-parse", "HEAD", cwd=ws.path).stdout.strip()
     if head != job.head:
         return f"its HEAD moved from {job.head} to {head or 'nothing'}"
-    done = local_branches(ws.source)
+    done = local_branches(ws.path)
     if done.returncode != 0 or done.stdout != job.branches:
         return "a local branch or the stash moved: there are new commits"
     return None
@@ -2900,7 +2951,7 @@ class Worker:
             ws = make_workspace(self.root, repo, number, start=revision)
             ws.holder.write_text(holder + "\n", encoding="utf-8")
             job = review_job(item, ws)
-            job.branches = must(local_branches(ws.source), "reading the branches")
+            job.branches = must(local_branches(ws.path), "reading the branches")
         else:
             ws = make_workspace(self.root, repo, number)
             ws.holder.write_text(holder + "\n", encoding="utf-8")
@@ -3742,8 +3793,8 @@ class Worker:
     def reclaim_tree(self, tree: Path, why: str) -> None:
         size = tree_bytes(tree)
         try:
-            branch = git("rev-parse", "--abbrev-ref", "HEAD", cwd=tree).stdout.strip()
-            remove_worktree(tree, branch, tree.parent / ".source")
+            branch = tree_branch(tree) or "unknown"
+            remove_item_tree(tree)
         except OSError as e:
             log(f"reclaim: could not remove {tree}: {e}")
             return
@@ -3872,13 +3923,8 @@ def global_excludes(env: dict[str, str] | None = None) -> Path:
     env = dict(os.environ if env is None else env)
     home = Path(env.get("HOME") or Path.home())
     try:
-        named = subprocess.run(
-            ["git", "config", "--global", "--get", "core.excludesFile"],
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        ).stdout.strip()
+        named = git("config", "--global", "--get", "core.excludesFile", env=env, timeout=30)
+        named = named.stdout.strip()
     except (OSError, subprocess.SubprocessError):
         named = ""
     if named:

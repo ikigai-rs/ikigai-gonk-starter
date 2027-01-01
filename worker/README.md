@@ -896,7 +896,7 @@ account that could push with another credential. The first push is the final wor
 | `[repos_from]` | none; sample uses `ikigai-rs` | `github` is one allowed organization; optional `except` excludes names; requires this table or an explicit repository |
 | `[repos.<name>]` | none | `remote` (what `git clone` takes), `github` (`owner/name`, read from a github.com remote when omitted), `base` (default `main`) |
 | `[agent]` | (required) | `preset` (`claude`, `codex`, `hermes`, `hermes-profile` with `profile`) or `command`, a list with placeholders `{prompt}` `{prompt_file}` `{workdir}` `{branch}` `{item}` `{repo}` `{report_file}` `{profile}`; `harness` (`claude` or `codex`) for a command of your own that runs one under another name, so its session summary is read (see "The session summary") |
-| `work_root` | `~/work` | worktrees go to `<work_root>/<repo>/item-<N>`; must be under agent's home |
+| `work_root` | `~/work` | each item's clone goes to `<work_root>/<repo>/item-<N>`; must be under agent's home |
 | `lease`, `renew_every` | `30m`, a third of the lease | the claim's lease, and the heartbeat that renews it |
 | `budget` | `45m` | wall-clock per item; the agent is stopped when it runs out |
 | `ci_wait`, `ci_poll` | `10m`, `20s` | how long to wait, after the agent exits, for its pull request's CI to finish |
@@ -1004,9 +1004,17 @@ the Pop!_OS 24.04 worker, `run --once`) showed, and what is still to try:
    renewal is refused, the claim is lost: it **stops the agent**, comments that on the item,
    keeps the worktree, and **releases nothing** (a release would hand back someone else's
    claim).
-4. **Workspace.** One clone per repository (`<work_root>/<repo>/.source`, fetched before each
-   item), and a fresh worktree on a new branch `worker/item-<N>-<time>` from `origin/<base>`.
-   A directory left by an earlier run is never reused: the next is `item-<N>.2`.
+4. **Workspace.** A fresh full clone of the configured remote for each item, on a new branch
+   `worker/item-<N>-<time>` from `origin/<base>` (a review job's at the commit it names), at
+   `<work_root>/<repo>/item-<N>`. No worktree, no shared object store, no `--reference` and
+   no partial clone: nothing an earlier agent left in its `.git` (a hook, a fetch setting, a
+   moved remote branch) reaches a later item. A directory left by an earlier run is never
+   reused: the next is `item-<N>.2`. The loop's own git commands run with
+   `-c core.hooksPath=/dev/null -c core.fsmonitor=false` and `GIT_TERMINAL_PROMPT=0`, so no
+   hook runs in them, whatever this account's or the clone's configuration says; once an agent
+   has had a clone the loop runs as little git in it as it can (it reads the branch from the
+   `HEAD` file, and removes the clone with no git at all). See "Upgrading from `.source`"
+   below for what an older version left.
 5. **Agent.** The prompt is a fixed preamble (AGENTS.md's rules: reproduce first; work only
    in this worktree; a pull request with green CI; never merge, never close; the evidence
    file when it is not a defect or updates an existing PR), then the item's title and body. Its output goes to
@@ -1069,7 +1077,7 @@ the Pop!_OS 24.04 worker, `run --once`) showed, and what is still to try:
 
    | The item | The kept worktree |
    | --- | --- |
-   | closed | removed with its local branch, prompt and report, whatever its age and even with an open pull request (`git worktree remove --force`, then `git worktree prune`); the log stays for `prune_after` |
+   | closed | removed with its prompt and report, whatever its age and even with an open pull request (the clone is deleted, with no git run in it; a worktree an older version made is removed through `.source`, with its local branch); the log stays for `prune_after` |
    | open, held by another holder than the one that made it | removed the same way: the claim moved, so that work is no longer this worker's. Whatever it had not pushed goes with it |
    | open, unclaimed | kept. Only while the free disk is under `floor_gb`, its `target/` is dropped, one worktree at a time until a reading is back at the floor, after the removals above |
    | open, held by this loop's holder, or by the holder that made it | never touched |
@@ -1080,6 +1088,25 @@ the Pop!_OS 24.04 worker, `run --once`) showed, and what is still to try:
    `prune_after` of `"0s"` turn the removals off; the floor's `target/` drop still runs, since a
    build can be made again. To look at a kept worktree before it goes, copy what matters out of
    it or push its branch.
+
+#### Upgrading from `.source`
+
+Before ledger item 5705 the worker kept one clone per repository, `<work_root>/<repo>/.source`,
+and added a worktree from it for each item. A worker that pulls and restarts never uses that
+`.source` again: no fetch, no worktree, no branch read from it. What still hangs from it is
+finished and cleaned up once, by the same rules as any kept tree:
+
+- a worktree kept after a run (`item-<N>` whose `.git` is a file) is pruned or reclaimed as
+  before, through `.source` (`git worktree remove --force`, `git worktree prune`, and its local
+  branch deleted), with hooks off;
+- a parked item's worktree comes back where it ran: the worktree is removed through `.source`
+  (its work was pushed when it parked), and a fresh clone is made at the same path on the
+  pushed branch, so the agent's session still knows the path.
+
+Nothing deletes `.source` itself. Once `git -C <work_root>/<repo>/.source worktree list` lists
+only `.source`, and `git -C <work_root>/<repo>/.source log --branches --not --remotes` and
+`git -C <work_root>/<repo>/.source stash list` print nothing (no unpushed commit, no stash),
+the operator may delete `.source`. Until then, leave it: it may hold unpushed work.
 
 #### The session summary
 
