@@ -116,6 +116,29 @@ class FreshClones(unittest.TestCase):
             worker.remove_workspace(ws)
         self.assertFalse(ws.path.exists())
 
+    def test_a_program_named_as_fsmonitor_never_runs_in_the_loops_git(self):
+        ws = worker.make_workspace(self.w.root, self.repo, 1)
+        marker = self.rig.tmp / "fsmonitor-ran"
+        program = self.rig.tmp / "monitor"
+        program.write_text(f'#!/bin/sh\necho ran >> "{marker}"\n')
+        program.chmod(0o755)
+        git("config", "core.fsmonitor", str(program), cwd=ws.path)
+        git("status", "--porcelain", cwd=ws.path)
+        self.assertTrue(marker.exists(), "git on its own runs it: the fixture works")
+        marker.unlink()
+        self.assertEqual(worker.git("status", "--porcelain", cwd=ws.path).returncode, 0)
+        self.assertFalse(marker.exists())
+
+    def test_the_loops_git_never_asks_for_a_password(self):
+        show = 'alias.asks=!printf %s "$GIT_TERMINAL_PROMPT"'
+        for env in (None, {**os.environ, "GIT_TERMINAL_PROMPT": "1"}):
+            self.assertEqual(worker.git("-c", show, "asks", env=env).stdout, "0")
+
+    def test_a_start_that_fails_leaves_no_clone(self):
+        with self.assertRaises(worker.StepFailed):
+            worker.make_workspace(self.w.root, self.repo, 7, start="0" * 40)
+        self.assertEqual(list((self.w.root / "lib").iterdir()), [])
+
 
 class NoHooks(unittest.TestCase):
     """No hook runs during any git command of the loop: a run, a park and its return, the
