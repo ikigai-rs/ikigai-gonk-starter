@@ -143,10 +143,6 @@ class Pruning(unittest.TestCase):
         )  # fmt: skip
         self.rig.gh_state.write_text(json.dumps(doc))
 
-    def branches(self) -> list[str]:
-        out = worker.git("branch", "--format=%(refname:short)", cwd=self.w.root / "lib" / ".source")
-        return out.stdout.split()
-
     def test_old_kept_work_goes_recent_work_and_open_prs_stay(self):
         old = self.kept(1, days=8)
         recent = self.kept(2, days=1)
@@ -167,10 +163,8 @@ class Pruning(unittest.TestCase):
             self.assertFalse(gone.exists(), gone)
         for kept in (recent.path, recent.log, reviewed.path, reviewed.log, fresh_log):
             self.assertTrue(kept.exists(), kept)
-        self.assertNotIn(old.branch, self.branches())
-        self.assertIn(reviewed.branch, self.branches())
-        listed = worker.git("worktree", "list", cwd=self.w.root / "lib" / ".source").stdout
-        self.assertNotIn(str(old.path), listed)
+        self.assertEqual(worker.tree_branch(reviewed.path), reviewed.branch)
+        self.assertFalse((self.w.root / "lib" / ".source").exists())  # a clone per item
 
     def test_a_worktree_whose_pull_requests_cannot_be_read_is_kept(self):
         ws = self.kept(1, days=8)
@@ -236,9 +230,6 @@ class Reclaiming(unittest.TestCase):
         (ws.path / "target" / "big.rlib").write_bytes(b"0" * 4096)
         return number, ws
 
-    def worktrees(self) -> str:
-        return worker.git("worktree", "list", cwd=self.w.root / "lib" / ".source").stdout
-
     def under_the_floor(self, reads: list[int] | None = None) -> None:
         """Under the floor: at each of `reads` in turn, or for good."""
         self.w.disk.floor_gb = 30.0
@@ -250,9 +241,6 @@ class Reclaiming(unittest.TestCase):
         self.ledger.items[number]["status"] = "closed"
         self.w.run_once()
         self.assertFalse(ws.path.exists())
-        self.assertNotIn(str(ws.path), self.worktrees())
-        out = worker.git("branch", "--format=%(refname:short)", cwd=ws.source).stdout
-        self.assertNotIn(ws.branch, out)
         for gone in (ws.prompt, ws.holder):
             self.assertFalse(gone.exists(), gone)
         self.assertTrue(ws.log.exists())  # prune_after's to take

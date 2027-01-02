@@ -4,6 +4,31 @@ What changed for those who run this starter: its tools, its worker and its rules
 A worker runs the `tools/worker.py` of its own checkout, so an entry says which commit a worker
 needs to run to get it.
 
+## Unreleased: a fresh clone per item, and no hooks in the worker's git
+
+- **Each work item starts from a fresh full clone** (ledger item 5705). `tools/worker.py` no
+  longer keeps one `<work_root>/<repo>/.source` clone per repository and adds a worktree from
+  it: each item gets its own clone of the configured remote, on a new branch from
+  `origin/<base>` (a review job's at the commit it names, fetched by sha when no branch
+  reaches it). No worktree, no shared object store, no `--reference`, no partial clone, so a
+  hook, a fetch setting or a moved remote branch one agent leaves in its `.git` never reaches
+  the next item. A kept clone is removed without running git in it, and its branch is read
+  from its `HEAD` file.
+- **The loop's own git runs no hooks.** Every git command the loop runs goes through one
+  helper that adds `-c core.hooksPath=/dev/null -c core.fsmonitor=false` and sets
+  `GIT_TERMINAL_PROMPT=0`, the reading of `core.excludesFile` included.
+- **The cost:** a full clone takes longer and more disk than a worktree of a kept clone. On
+  2027-01-01, from GitHub: `ikigai-core` 1.9 s and 15 MB against 0.6 s and 9 MB,
+  `ikigai-tutorial` 1.5 s and 18 MB against 0.7 s and 9 MB, `ikigai-gonk` 2.7 s and 38 MB
+  against 0.7 s and 21 MB. Builds (`target/`) dwarf either.
+- **Upgrading:** an operator pulls and restarts the worker, nothing else. An existing
+  `.source` is never fetched or used again. A worktree an older version kept from it is
+  removed through it once, as the prune and reclaim rules already say, with its local branch;
+  a parked item from an older version comes back at the same path, in a fresh clone of its
+  pushed branch. Nothing deletes `.source`: once `git -C .source worktree list` lists only
+  itself and it holds no unpushed commit or stash, the operator may delete it
+  (`worker/README.md`, "Upgrading from `.source`").
+
 ## Unreleased: the dispatcher's notes first in a brief
 
 - **A worker's brief keeps the dispatcher's notes before it makes room for other comments**
